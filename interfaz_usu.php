@@ -354,6 +354,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
             </div>
 
             <div class="flex items-center gap-3">
+                <?php include __DIR__ . '/includes/AppNotificator.php'; ?>
                 <?php include __DIR__ . "/includes/translate.php";?>
                 <?php if ($usuarioAutenticado): ?>
                     <span class="hidden rounded-full border border-white/12 bg-white/10 px-4 py-2 text-sm font-semibold text-white md:inline-flex">

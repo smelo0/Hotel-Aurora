@@ -1,52 +1,34 @@
 <?php
-/**
- * API REST Móvil — Autenticación Oficial
- * Hotel Aurora Sanctuary & Concierge
- * Conecta directamente a la base de datos MariaDB `hotel`
- */
+declare(strict_types=1);
 
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
-header('Content-Type: application/json; charset=utf-8');
+require_once __DIR__ . '/cors_helper.php';
+require_once __DIR__ . '/../../configuracion/conexion.php';
+require_once __DIR__ . '/../../src/Logger.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+use App\Logger;
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    responderJson(false, 'Método HTTP no permitido.', null, 405);
 }
 
-require_once __DIR__ . '/../../configuracion/conexion.php';
-
-// Leer cuerpo de la petición (JSON o POST tradicional)
-$rawInput = file_get_contents('php://input');
-$body = json_decode($rawInput, true) ?? [];
-
-$correo = trim((string) ($body['corr_usu'] ?? $_POST['corr_usu'] ?? ''));
-$password = (string) ($body['psw_usu'] ?? $_POST['psw_usu'] ?? '');
+$body = leerJsonBody();
+$correo = trim((string) ($body['corr_usu'] ?? ''));
+$password = (string) ($body['psw_usu'] ?? '');
 
 if ($correo === '' || $password === '') {
-    http_response_code(400);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Por favor ingrese correo electrónico y contraseña.'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+    responderJson(false, 'Por favor ingrese correo electrónico y contraseña.', null, 422);
 }
 
-// Consultar usuario en la base de datos MariaDB
-$sql = 'SELECT u.id_usu, u.nom_usu, u.corr_usu, u.psw_usu, u.cod_rol_usu, u.est_usu, r.des_rol AS rol_nombre 
-        FROM usuario u 
-        LEFT JOIN rol r ON r.cod_rol = u.cod_rol_usu 
-        WHERE u.corr_usu = ? LIMIT 1';
+$stmt = $conexion->prepare(
+    'SELECT u.id_usu, u.nom_usu, u.corr_usu, u.psw_usu, u.cod_rol_usu, u.est_usu, r.des_rol AS rol_nombre 
+     FROM usuario u 
+     LEFT JOIN rol r ON r.cod_rol = u.cod_rol_usu 
+     WHERE u.corr_usu = ? LIMIT 1'
+);
 
-$stmt = $conexion->prepare($sql);
 if (!$stmt) {
-    http_response_code(500);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Error al preparar consulta en la base de datos: ' . $conexion->error
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+    Logger::registrarLog('ERROR', 'Error al preparar consulta auth_login', ['error' => $conexion->error]);
+    responderJson(false, 'Error interno del servidor.', null, 500);
 }
 
 $stmt->bind_param('s', $correo);
@@ -54,61 +36,52 @@ $stmt->execute();
 $resultado = $stmt->get_result();
 
 if ($resultado->num_rows !== 1) {
-    http_response_code(401);
-    echo json_encode([
-        'success' => false,
-        'message' => 'El correo electrónico no se encuentra registrado en Hotel Aurora.'
-    ], JSON_UNESCAPED_UNICODE);
-    $stmt->close();
-    exit();
+    Logger::registrarLog('WARNING', 'Intento de login fallido: correo no encontrado', ['correo' => $correo]);
+    responderJson(false, 'El correo electrónico no se encuentra registrado.', null, 401);
 }
 
 $usuario = $resultado->fetch_assoc();
 $stmt->close();
 
-// Verificar estado activo
 if ((int) $usuario['est_usu'] !== 1) {
-    http_response_code(403);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Usuario inactivo. Contacte a la administración del hotel.'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+    Logger::registrarLog('WARNING', 'Intento de login fallido: usuario inactivo', ['correo' => $correo]);
+    responderJson(false, 'Usuario inactivo. Contacte a la administración del hotel.', null, 403);
 }
 
-// Verificar contraseña con Bcrypt
-$hashAlmacenado = $usuario['psw_usu'];
-if (!password_verify($password, $hashAlmacenado)) {
-    http_response_code(401);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Contraseña incorrecta. Verifique sus credenciales.'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+if (!password_verify($password, (string) $usuario['psw_usu'])) {
+    Logger::registrarLog('WARNING', 'Intento de login fallido: contraseña incorrecta', ['correo' => $correo]);
+    responderJson(false, 'Contraseña incorrecta. Verifique sus credenciales.', null, 401);
 }
 
-// Validación estricta de Roles para la app móvil
 $codRol = (int) $usuario['cod_rol_usu'];
-
 if ($codRol !== 1 && $codRol !== 6) {
-    http_response_code(403);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Rol no habilitado para la aplicación móvil. Ingrese vía web.'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+    Logger::registrarLog('WARNING', 'Intento de login fallido: rol no permitido en móvil', ['correo' => $correo, 'rol' => $codRol]);
+    responderJson(false, 'Este rol no está habilitado para la aplicación móvil (solo Clientes y Administradores).', null, 403);
 }
 
-// Autenticación Exitosa
-echo json_encode([
-    'success' => true,
-    'message' => 'Inicio de sesión exitoso.',
+// Generar token criptográfico seguro
+$token = bin2hex(random_bytes(32));
+$expira = date('Y-m-d H:i:s', strtotime('+30 days'));
+
+$stmtToken = $conexion->prepare('UPDATE usuario SET token_movil = ?, token_expira = ? WHERE id_usu = ?');
+$stmtToken->bind_param('ssi', $token, $expira, $usuario['id_usu']);
+$stmtToken->execute();
+$stmtToken->close();
+
+Logger::registrarLog('INFO', 'Inicio de sesión móvil exitoso', [
+    'id_usu' => $usuario['id_usu'],
+    'rol' => $codRol
+]);
+
+responderJson(true, 'Inicio de sesión exitoso.', [
+    'token' => $token,
+    'token_expira' => $expira,
     'usuario' => [
         'id_usu' => (int) $usuario['id_usu'],
         'nom_usu' => (string) $usuario['nom_usu'],
         'corr_usu' => (string) $usuario['corr_usu'],
         'cod_rol_usu' => $codRol,
         'rol_nombre' => (string) ($usuario['rol_nombre'] ?? ($codRol === 1 ? 'Gerente General' : 'Cliente')),
-        'est_usu' => (int) $usuario['est_usu']
+        'est_usu' => (int) $usuario['est_usu'],
     ]
-], JSON_UNESCAPED_UNICODE);
+], 200);

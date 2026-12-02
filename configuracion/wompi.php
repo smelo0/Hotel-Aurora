@@ -1,13 +1,39 @@
 <?php
 declare(strict_types=1);
 
-const WOMPI_PUBLIC_KEY = 'pub_prod_oIXAfuJfGglWlmd5PAqrhWirh3VU66RQ';
+function wompiPublicKey(): string
+{
+    return trim((string) (
+        getenv('WOMPI_PUBLIC_KEY')
+        ?: ($_ENV['WOMPI_PUBLIC_KEY'] ?? $_SERVER['WOMPI_PUBLIC_KEY'] ?? 'pub_prod_oIXAfuJfGglWlmd5PAqrhWirh3VU66RQ')
+    ));
+}
+
+if (!defined('WOMPI_PUBLIC_KEY')) {
+    define('WOMPI_PUBLIC_KEY', wompiPublicKey());
+}
 
 function wompiPrivateKey(): string
 {
     return trim((string) (
         getenv('WOMPI_PRIVATE_KEY')
         ?: ($_ENV['WOMPI_PRIVATE_KEY'] ?? $_SERVER['WOMPI_PRIVATE_KEY'] ?? '')
+    ));
+}
+
+function wompiEventsSecret(): string
+{
+    return trim((string) (
+        getenv('WOMPI_EVENTS_SECRET')
+        ?: ($_ENV['WOMPI_EVENTS_SECRET'] ?? $_SERVER['WOMPI_EVENTS_SECRET'] ?? '')
+    ));
+}
+
+function wompiIntegritySecret(): string
+{
+    return trim((string) (
+        getenv('WOMPI_INTEGRITY_SECRET')
+        ?: ($_ENV['WOMPI_INTEGRITY_SECRET'] ?? $_SERVER['WOMPI_INTEGRITY_SECRET'] ?? '')
     ));
 }
 

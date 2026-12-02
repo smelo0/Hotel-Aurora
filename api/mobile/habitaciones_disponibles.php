@@ -1,81 +1,119 @@
 <?php
-/**
- * API REST Móvil — Habitaciones Disponibles
- * Hotel Aurora Sanctuary & Concierge
- * Consulta sin solapamiento de fechas con reservas activas en MariaDB
- */
+declare(strict_types=1);
 
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
-header('Content-Type: application/json; charset=utf-8');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
+require_once __DIR__ . '/cors_helper.php';
 require_once __DIR__ . '/../../configuracion/conexion.php';
+require_once __DIR__ . '/../../configuracion/capacidad_habitaciones.php';
+require_once __DIR__ . '/../../src/Reserva/RoomRateSchemaMigrator.php';
+require_once __DIR__ . '/../../src/Reserva/RoomRateCalculator.php';
 
-$fec_ent = isset($_GET['fec_ent']) ? trim((string) $_GET['fec_ent']) : date('Y-m-d');
-$fec_sal = isset($_GET['fec_sal']) ? trim((string) $_GET['fec_sal']) : date('Y-m-d', strtotime('+2 days'));
+use App\Reserva\RoomRateSchemaMigrator;
+use App\Reserva\RoomRateCalculator;
 
-// Consulta de habitaciones que no tengan solapamiento con reservas activas
-$sql = "SELECT 
-            h.cod_hab,
-            h.num_hab,
-            h.tipo_hab,
-            COALESCE(NULLIF(h.pre_hab, 0), h.precio_hab, 90000) AS pre_hab,
-            h.est_hab,
-            h.des_hab,
-            h.car_hab,
-            h.img_hab
-        FROM habitacion h
-        WHERE h.est_hab != 'Mantenimiento'
-        AND h.cod_hab NOT IN (
-            SELECT d.cod_hab_det
-            FROM detalle d
-            INNER JOIN reservas r ON r.cod_res = d.cod_res_det
-            WHERE r.est_res NOT IN ('Cancelada')
-            AND NOT (
-                r.fec_sal_res <= CONCAT(?, ' 12:00:00')
-                OR r.fec_ent_res >= CONCAT(?, ' 15:00:00')
-            )
-        )
-        ORDER BY h.num_hab ASC";
+RoomRateSchemaMigrator::ensureOffers($conexion);
 
-$stmt = $conexion->prepare($sql);
-if (!$stmt) {
-    http_response_code(500);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Error al preparar consulta de disponibilidad: ' . $conexion->error
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+$todas = isset($_GET['todas']) && $_GET['todas'] == '1';
+$fec_ent = isset($_GET['fec_ent']) && $_GET['fec_ent'] !== '' ? trim((string) $_GET['fec_ent']) : date('Y-m-d');
+$fec_sal = isset($_GET['fec_sal']) && $_GET['fec_sal'] !== '' ? trim((string) $_GET['fec_sal']) : date('Y-m-d', strtotime('+1 day'));
+
+// Validaciones
+$dEnt = DateTimeImmutable::createFromFormat('Y-m-d', $fec_ent);
+$dSal = DateTimeImmutable::createFromFormat('Y-m-d', $fec_sal);
+
+if (!$dEnt || !$dSal || $dSal <= $dEnt) {
+    responderJson(false, 'Rango de fechas inválido. La fecha de salida debe ser posterior a la de entrada.', null, 422);
 }
 
-$stmt->bind_param('ss', $fec_ent, $fec_sal);
-$stmt->execute();
-$resultado = $stmt->get_result();
+$hoy = new DateTimeImmutable(date('Y-m-d'));
+if (!$todas && $dEnt < $hoy) {
+    responderJson(false, 'No se permiten fechas pasadas.', null, 422);
+}
+
+$noches = (int) $dEnt->diff($dSal)->days;
+$effectivePriceSql = RoomRateCalculator::effectivePriceSql('h');
+
+if ($todas) {
+    $sql = "SELECT 
+                h.cod_hab,
+                h.num_hab,
+                h.tipo_hab,
+                COALESCE(NULLIF(h.pre_hab, 0), h.precio_hab, 90000) AS pre_hab,
+                h.oferta_precio,
+                h.oferta_inicio,
+                h.oferta_fin,
+                {$effectivePriceSql} AS precio_vigente,
+                h.est_hab,
+                h.des_hab,
+                h.car_hab,
+                h.img_hab
+            FROM habitacion h
+            ORDER BY CAST(h.num_hab AS UNSIGNED) ASC";
+
+    $stmt = $conexion->prepare($sql);
+    if (!$stmt) {
+        responderJson(false, 'Error al consultar inventario: ' . $conexion->error, null, 500);
+    }
+    $stmt->execute();
+    $resultado = $stmt->get_result();
+} else {
+    $sql = "SELECT 
+                h.cod_hab,
+                h.num_hab,
+                h.tipo_hab,
+                COALESCE(NULLIF(h.pre_hab, 0), h.precio_hab, 90000) AS pre_hab,
+                h.oferta_precio,
+                h.oferta_inicio,
+                h.oferta_fin,
+                {$effectivePriceSql} AS precio_vigente,
+                h.est_hab,
+                h.des_hab,
+                h.car_hab,
+                h.img_hab
+            FROM habitacion h
+            WHERE h.est_hab != 'Mantenimiento'
+            AND h.cod_hab NOT IN (
+                SELECT d.cod_hab_det
+                FROM detalle d
+                INNER JOIN reservas r ON r.cod_res = d.cod_res_det
+                WHERE (r.eliminada = 0 OR r.eliminada IS NULL)
+                AND r.est_res NOT IN ('Cancelada', 'Cancelado')
+                AND ? < r.fec_sal_res
+                AND ? > r.fec_ent_res
+            )
+            ORDER BY CAST(h.num_hab AS UNSIGNED) ASC";
+
+    $stmt = $conexion->prepare($sql);
+    if (!$stmt) {
+        responderJson(false, 'Error al consultar disponibilidad: ' . $conexion->error, null, 500);
+    }
+
+    $checkInDateTime = $fec_ent . ' 15:00:00';
+    $checkOutDateTime = $fec_sal . ' 12:00:00';
+    $stmt->bind_param('ss', $checkInDateTime, $checkOutDateTime);
+    $stmt->execute();
+    $resultado = $stmt->get_result();
+}
 
 $habitaciones = [];
 while ($row = $resultado->fetch_assoc()) {
     $tipo = (string) $row['tipo_hab'];
+    $tipoLower = mb_strtolower($tipo, 'UTF-8');
+    
     $categoria = 'CONFORT';
-    $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=400&auto=format&fit=crop&q=80';
+    $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=600&auto=format&fit=crop&q=80';
 
-    if (stripos($tipo, 'suite premium') !== false) {
+    if (str_contains($tipoLower, 'suite premium')) {
         $categoria = 'SUITE PREMIUM';
-        $imgDefault = 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=400&auto=format&fit=crop&q=80';
-    } elseif (stripos($tipo, 'suite') !== false) {
-        $categoria = 'SUITE PRIVILEGE';
-        $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=400&auto=format&fit=crop&q=80';
-    } elseif (stripos($tipo, 'doble') !== false) {
-        $categoria = 'DOBLE CONFORT';
-        $imgDefault = 'https://images.unsplash.com/photo-1566665797739-1674de7a421a?w=400&auto=format&fit=crop&q=80';
+        $imgDefault = 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=600&auto=format&fit=crop&q=80';
+    } elseif (str_contains($tipoLower, 'suite')) {
+        $categoria = 'SUITE';
+        $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=600&auto=format&fit=crop&q=80';
+    } elseif (str_contains($tipoLower, 'doble')) {
+        $categoria = 'DOBLE';
+        $imgDefault = 'https://images.unsplash.com/photo-1566665797739-1674de7a421a?w=600&auto=format&fit=crop&q=80';
     } else {
-        $categoria = 'SENCILLA EJECUTIVA';
-        $imgDefault = 'https://images.unsplash.com/photo-1595526114035-0d45ed16cfbf?w=400&auto=format&fit=crop&q=80';
+        $categoria = 'SENCILLA';
+        $imgDefault = 'https://images.unsplash.com/photo-1595526114035-0d45ed16cfbf?w=600&auto=format&fit=crop&q=80';
     }
 
     $carHab = $row['car_hab'];
@@ -85,10 +123,24 @@ while ($row = $resultado->fetch_assoc()) {
         if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
             $amenities = $decoded;
         } else {
-            $amenities = array_map('trim', explode(',', $carHab));
+            $amenities = array_filter(array_map('trim', explode(',', $carHab)));
         }
-    } else {
+    }
+    if (empty($amenities)) {
         $amenities = ['Cama confort', 'Smart TV', 'Wi-Fi 6', 'Baño Privado'];
+    }
+
+    $precioBase = (float) $row['pre_hab'];
+    $precioVigente = (float) $row['precio_vigente'];
+    if ($precioVigente <= 0) {
+        $precioVigente = $precioBase > 0 ? $precioBase : 90000;
+    }
+
+    $imagen = $row['img_hab'];
+    if ($imagen && !str_starts_with($imagen, 'http')) {
+        $imagen = 'http://192.168.1.3/Hotel-Aurora/' . ltrim($imagen, '/');
+    } elseif (!$imagen) {
+        $imagen = $imgDefault;
     }
 
     $habitaciones[] = [
@@ -96,14 +148,24 @@ while ($row = $resultado->fetch_assoc()) {
         'num_hab' => (string) $row['num_hab'],
         'tipo_hab' => $tipo,
         'categoria' => $categoria,
-        'pre_hab' => (float) $row['pre_hab'],
+        'capacidad_maxima' => (int) capacidad_habitacion($tipo)['personas'],
+        'precio_base' => $precioBase,
+        'precio_vigente' => $precioVigente,
+        'tiene_oferta' => ($row['oferta_precio'] !== null && (float)$row['oferta_precio'] > 0 && (float)$row['oferta_precio'] < $precioBase),
         'est_hab' => (string) $row['est_hab'],
-        'des_hab' => (string) ($row['des_hab'] ?: 'Habitación equipada con acabados de lujo y vista al santuario.'),
-        'car_hab' => $amenities,
-        'imagen' => $row['img_hab'] ? ('http://localhost/Hotel-Aurora/' . $row['img_hab']) : $imgDefault,
+        'des_hab' => (string) ($row['des_hab'] ?: 'Habitación equipada con acabados de confort y vista serena.'),
+        'car_hab' => array_values($amenities),
+        'imagen' => $imagen,
+        'noches' => $noches,
+        'total_estancia' => round($precioVigente * $noches, 2)
     ];
 }
-
 $stmt->close();
 
-echo json_encode($habitaciones, JSON_UNESCAPED_UNICODE);
+responderJson(true, 'Consulta de habitaciones exitosa.', [
+    'fec_ent' => $fec_ent,
+    'fec_sal' => $fec_sal,
+    'noches' => $noches,
+    'total_disponibles' => count($habitaciones),
+    'habitaciones' => $habitaciones
+]);

@@ -213,6 +213,97 @@ if ($accion === 'editar') {
     exit();
 }
 
+if ($accion === 'eliminar') {
+    if ($cod_rol_usu !== 1) {
+        http_response_code(403);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Solo los administradores pueden eliminar reservas de la base de datos.'
+        ], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+
+    $conexion->begin_transaction();
+    try {
+        // 1. Liberar habitaciones asociadas a Disponible
+        $conexion->query("UPDATE habitacion SET est_hab = 'Disponible' WHERE cod_hab IN (SELECT cod_hab_det FROM detalle WHERE cod_res_det = {$cod_res})");
+
+        // 2. Eliminar de pagos y facturas
+        $conexion->query("DELETE FROM pagos WHERE cod_res_pago = {$cod_res}");
+        $conexion->query("DELETE FROM factura WHERE cod_res_fac = {$cod_res}");
+
+        // 3. Eliminar de detalle y reservas
+        $conexion->query("DELETE FROM detalle WHERE cod_res_det = {$cod_res}");
+        $conexion->query("DELETE FROM reservas WHERE cod_res = {$cod_res}");
+
+        $conexion->commit();
+
+        echo json_encode([
+            'success' => true,
+            'message' => "Folio #{$cod_res} eliminado definitivamente de la base de datos."
+        ], JSON_UNESCAPED_UNICODE);
+        exit();
+    } catch (Exception $e) {
+        $conexion->rollback();
+        http_response_code(500);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Error al eliminar reserva: ' . $e->getMessage()
+        ], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+}
+
+if ($accion === 'cobrar') {
+    $metodoPago = trim((string) ($data['metodo_pago'] ?? 'Efectivo'));
+    if ($metodoPago === '') $metodoPago = 'Efectivo';
+    $monto = isset($data['monto']) ? (float) $data['monto'] : 0;
+
+    $conexion->begin_transaction();
+    try {
+        // 1. Actualizar o insertar pago en tabla pagos
+        $checkPago = $conexion->query("SELECT id_pago, monto FROM pagos WHERE cod_res_pago = {$cod_res} LIMIT 1");
+        if ($checkPago && $checkPago->num_rows > 0) {
+            $pRow = $checkPago->fetch_assoc();
+            $montoFinal = $monto > 0 ? $monto : (float) $pRow['monto'];
+            $idPago = (int) $pRow['id_pago'];
+            $stmtP = $conexion->prepare("UPDATE pagos SET metodo_pago = ?, estado_pago = 'Aprobado', monto = ?, fecha_pago = NOW() WHERE id_pago = ?");
+            $stmtP->bind_param('sdi', $metodoPago, $montoFinal, $idPago);
+            $stmtP->execute();
+            $stmtP->close();
+        } else {
+            $montoFinal = $monto > 0 ? $monto : 150000;
+            $ref = 'PAG-COB-' . time() . '-' . $cod_res;
+            $stmtP = $conexion->prepare("INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, fecha_pago, concepto) VALUES (?, ?, ?, ?, 'Aprobado', NOW(), 'alojamiento')");
+            $stmtP->bind_param('idss', $cod_res, $montoFinal, $metodoPago, $ref);
+            $stmtP->execute();
+            $stmtP->close();
+        }
+
+        // 2. Actualizar factura a 'Pagada'
+        $conexion->query("UPDATE factura SET est_fac = 'Pagada', metodo_pago_fac = '{$metodoPago}' WHERE cod_res_fac = {$cod_res}");
+
+        // 3. Si la reserva estaba Pendiente, pasarla a Confirmada
+        $conexion->query("UPDATE reservas SET est_res = 'Confirmada' WHERE cod_res = {$cod_res} AND est_res = 'Pendiente'");
+
+        $conexion->commit();
+
+        echo json_encode([
+            'success' => true,
+            'message' => "Cobro registrado exitosamente con {$metodoPago}. Folio marcado como Pagado."
+        ], JSON_UNESCAPED_UNICODE);
+        exit();
+    } catch (Exception $e) {
+        $conexion->rollback();
+        http_response_code(500);
+        echo json_encode([
+            'success' => false,
+            'message' => 'Error al registrar cobro: ' . $e->getMessage()
+        ], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+}
+
 echo json_encode([
     'success' => true,
     'message' => 'Acción completada.'

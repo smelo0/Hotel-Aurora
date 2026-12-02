@@ -13,7 +13,10 @@
         
     </div>
     
-    <?php include __DIR__ . '/../../../includes/CLINotificator.php' ?>
+    <div class="flex items-center gap-4">
+        <?php include __DIR__ . '/../../../includes/CLINotificator.php' ?>
+        <?php include __DIR__ . '/../../../includes/AppNotificator.php' ?>
+    </div>
 
     <?php include __DIR__ . '/../../../includes/translate.php' ?>
     <!-- Modificación: Se eliminó botón duplicado de salida en el header; el cierre de sesión queda solo en el sidebar. -->

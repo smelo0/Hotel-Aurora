@@ -1,147 +1,272 @@
 <?php
-/**
- * API REST Móvil — Crear Reserva
- * Hotel Aurora Sanctuary & Concierge
- * Ejecuta transacción en `reservas`, `detalle`, `pagos` y `factura`
- */
+declare(strict_types=1);
 
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
-header('Content-Type: application/json; charset=utf-8');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
+require_once __DIR__ . '/cors_helper.php';
 require_once __DIR__ . '/../../configuracion/conexion.php';
+require_once __DIR__ . '/../../configuracion/capacidad_habitaciones.php';
+require_once __DIR__ . '/../../src/Reserva/RoomAvailabilityService.php';
+require_once __DIR__ . '/../../src/Reserva/RoomRateCalculator.php';
+require_once __DIR__ . '/../../src/Reserva/RoomRateSchemaMigrator.php';
+require_once __DIR__ . '/../../src/Reserva/RoomRateSettings.php';
+require_once __DIR__ . '/../../src/Billing/BillingRegistrar.php';
+require_once __DIR__ . '/../../src/Logger.php';
 
-$rawInput = file_get_contents('php://input');
-$data = json_decode($rawInput, true);
+use App\Reserva\RoomAvailabilityService;
+use App\Reserva\RoomRateCalculator;
+use App\Reserva\RoomRateSchemaMigrator;
+use App\Reserva\RoomRateSettings;
+use App\Billing\BillingRegistrar;
+use App\Logger;
 
-if (!$data) {
-    http_response_code(400);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Cuerpo JSON de la petición no válido.'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    responderJson(false, 'Método HTTP no permitido.', null, 405);
 }
 
-$id_usu_res = (int) ($data['id_usu_res'] ?? 0);
-$fec_ent_res = trim((string) ($data['fec_ent_res'] ?? ''));
-$fec_sal_res = trim((string) ($data['fec_sal_res'] ?? ''));
-$adultos = max(1, (int) ($data['adultos'] ?? 1));
-$ninos = max(0, (int) ($data['ninos'] ?? 0));
-$metodo_pago = trim((string) ($data['metodo_pago'] ?? 'Recepción'));
-$habitaciones = $data['habitaciones'] ?? [];
-$notasTexto = trim((string) ($data['notas'] ?? $data['peticion_especial'] ?? ''));
+$auth = autenticarToken($conexion);
+$body = leerJsonBody();
 
-if ($id_usu_res <= 0 || $fec_ent_res === '' || $fec_sal_res === '' || empty($habitaciones)) {
-    http_response_code(400);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Faltan parámetros obligatorios (huésped, fechas o habitaciones).'
-    ], JSON_UNESCAPED_UNICODE);
-    exit();
+$id_usu_solicitante = $auth['id_usu'];
+$cod_rol = $auth['cod_rol_usu'];
+
+// Si es admin, puede reservar para otro cliente indicando id_usu_res
+$id_usu_res = ($cod_rol === 1 && isset($body['id_usu_res']) && (int)$body['id_usu_res'] > 0)
+    ? (int) $body['id_usu_res']
+    : $id_usu_solicitante;
+
+$fec_ent_res = trim((string) ($body['fec_ent_res'] ?? ''));
+$fec_sal_res = trim((string) ($body['fec_sal_res'] ?? ''));
+$adultos = max(1, (int) ($body['adultos'] ?? 1));
+$ninos = max(0, (int) ($body['ninos'] ?? 0));
+$habitaciones_solicitadas = $body['habitaciones'] ?? [];
+$metodo_pago = trim((string) ($body['metodo_pago'] ?? 'Wompi'));
+$porcentaje_pago = (int) ($body['porcentaje_pago'] ?? 100);
+if ($porcentaje_pago !== 50 && $porcentaje_pago !== 100) {
+    $porcentaje_pago = 100;
+}
+$peticion_especial = trim((string) ($body['peticion_especial'] ?? $body['notas'] ?? ''));
+
+if ($fec_ent_res === '' || $fec_sal_res === '' || empty($habitaciones_solicitadas)) {
+    responderJson(false, 'Datos incompletos: especifique fechas y al menos una habitación.', null, 422);
 }
 
-// Calcular número de noches
-$d1 = new DateTime($fec_ent_res);
-$d2 = new DateTime($fec_sal_res);
-$diff = $d1->diff($d2);
-$noches = max(1, (int) $diff->days);
-
-// Consultar tarifa de suplemento por niño en tarifa_hotel_configuracion
-$suplementoNinoTarifa = 40000;
-$resTarifa = $conexion->query("SELECT valor FROM tarifa_hotel_configuracion WHERE clave = 'suplemento_nino_adicional' LIMIT 1");
-if ($resTarifa && $rowT = $resTarifa->fetch_assoc()) {
-    $suplementoNinoTarifa = (float) $rowT['valor'];
+$dEnt = DateTimeImmutable::createFromFormat('Y-m-d', $fec_ent_res);
+$dSal = DateTimeImmutable::createFromFormat('Y-m-d', $fec_sal_res);
+if (!$dEnt || !$dSal || $dSal <= $dEnt) {
+    responderJson(false, 'Fechas inválidas: la salida debe ser posterior a la entrada.', null, 422);
 }
 
-// Calcular totales
-$subtotalHabitaciones = 0;
-foreach ($habitaciones as $h) {
-    $precioNoche = (float) ($h['precio_noche'] ?? 90000);
-    $subtotalHabitaciones += ($precioNoche * $noches);
+$hoy = new DateTimeImmutable(date('Y-m-d'));
+if ($dEnt < $hoy) {
+    responderJson(false, 'No se permiten reservas con fechas en el pasado.', null, 422);
 }
 
-$suplementoNinosTotal = $ninos * $suplementoNinoTarifa * $noches;
-$subtotalNeto = $subtotalHabitaciones + $suplementoNinosTotal;
-$iva = round($subtotalNeto * 0.19);
-$totalGeneral = $subtotalNeto + $iva;
+$noches = (int) $dEnt->diff($dSal)->days;
+$checkInDateTime = new DateTimeImmutable($fec_ent_res . ' 15:00:00');
+$checkOutDateTime = new DateTimeImmutable($fec_sal_res . ' 12:00:00');
 
-$notasJson = json_encode([
-    'adultos' => $adultos,
-    'ninos' => $ninos,
-    'metodo_pago' => $metodo_pago,
-    'peticion_especial' => $notasTexto,
-    'observaciones' => $notasTexto,
-    'noches' => $noches,
-    'subtotalHabitaciones' => $subtotalHabitaciones,
-    'suplementoNinos' => $suplementoNinosTotal,
-    'subtotalNeto' => $subtotalNeto,
-    'iva' => $iva,
-    'total' => $totalGeneral
-], JSON_UNESCAPED_UNICODE);
+RoomRateSchemaMigrator::ensure($conexion);
+RoomRateSchemaMigrator::ensureOffers($conexion);
+BillingRegistrar::asegurarEsquema($conexion);
 
-// Iniciar transacción
+// Extraer IDs únicos de habitaciones solicitadas
+$habIds = [];
+foreach ($habitaciones_solicitadas as $h) {
+    $id = is_array($h) ? (int) ($h['cod_hab'] ?? 0) : (int) $h;
+    if ($id > 0) {
+        $habIds[] = $id;
+    }
+}
+$habIds = array_values(array_unique($habIds));
+
+if (empty($habIds)) {
+    responderJson(false, 'No se especificaron habitaciones válidas.', null, 422);
+}
+
+// INICIAR TRANSACCIÓN ATÓMICA CON BLOQUEO FOR UPDATE
 $conexion->begin_transaction();
 
 try {
-    // 1. Insertar en `reservas`
-    $fecEntDateTime = $fec_ent_res . ' 15:00:00';
-    $fecSalDateTime = $fec_sal_res . ' 12:00:00';
+    // 1. Validar disponibilidad con RoomAvailabilityService (SELECT FOR UPDATE)
+    foreach ($habIds as $roomId) {
+        try {
+            RoomAvailabilityService::validar($conexion, $roomId, $checkInDateTime, $checkOutDateTime);
+        } catch (\Throwable $e) {
+            $msg = match ($e->getMessage()) {
+                'habitacion_no_existe' => "La habitación {$roomId} no existe.",
+                'habitacion_no_disponible' => "La habitación {$roomId} no está disponible (mantenimiento o aseo).",
+                'habitacion_reservada' => "La habitación {$roomId} ya no está disponible para las fechas seleccionadas.",
+                default => 'Conflicto de disponibilidad en una o más habitaciones.'
+            };
+            $conexion->rollback();
+            responderJson(false, $msg, null, 409);
+        }
+    }
+
+    // 2. Recalcular precio en servidor usando RoomRateCalculator
+    $subtotalHabitaciones = 0.0;
+    $detallesPorHabitacion = [];
+
+    $sqlHab = "SELECT cod_hab, num_hab, tipo_hab, 
+                      COALESCE(NULLIF(pre_hab, 0), precio_hab, 90000) AS pre_hab,
+                      oferta_precio, oferta_inicio, oferta_fin
+               FROM habitacion 
+               WHERE cod_hab IN (" . implode(',', array_fill(0, count($habIds), '?')) . ")";
+    $stmtHab = $conexion->prepare($sqlHab);
+    $types = str_repeat('i', count($habIds));
+    $stmtHab->bind_param($types, ...$habIds);
+    $stmtHab->execute();
+    $resHab = $stmtHab->get_result();
+
+    $todayStr = RoomRateCalculator::today();
+    while ($row = $resHab->fetch_assoc()) {
+        $codH = (int) $row['cod_hab'];
+        $basePrice = (float) $row['pre_hab'];
+        $offerPrice = RoomRateCalculator::activeOfferPrice(
+            $row['oferta_precio'] !== null ? (float) $row['oferta_precio'] : null,
+            $row['oferta_inicio'],
+            $row['oferta_fin'],
+            $todayStr
+        );
+        $precioNoche = ($offerPrice !== null && $offerPrice > 0) ? $offerPrice : $basePrice;
+        $subtotalHabitaciones += ($precioNoche * $noches);
+
+        $detallesPorHabitacion[$codH] = [
+            'cod_hab' => $codH,
+            'num_hab' => $row['num_hab'],
+            'tipo_hab' => $row['tipo_hab'],
+            'precio_noche' => $precioNoche
+        ];
+    }
+    $stmtHab->close();
+
+    // Validar capacidad estricta de ocupación (según configuracion/capacidad_habitaciones.php)
+    $totalPersonas = $adultos + $ninos;
+    if ($totalPersonas > 5) {
+        $conexion->rollback();
+        responderJson(false, 'El número total de personas no puede superar 5 (capacidad máxima de Suite y Suite Premium).', null, 422);
+    }
+
+    foreach ($habIds as $roomId) {
+        $tipo = (string) ($detallesPorHabitacion[$roomId]['tipo_hab'] ?? '');
+        $capInfo = capacidad_habitacion($tipo);
+        $maxCap = (int) $capInfo['personas'];
+        if ($totalPersonas > $maxCap) {
+            $conexion->rollback();
+            $numHab = $detallesPorHabitacion[$roomId]['num_hab'] ?? $roomId;
+            responderJson(false, "La habitación {$numHab} ({$tipo}) admite hasta {$maxCap} personas en total. Tu selección es de {$totalPersonas} personas ({$adultos} adultos y {$ninos} niños).", null, 422);
+        }
+    }
+
+    $suplementoNinosTotal = 0.0;
+    try {
+        $suplementoTarifa = RoomRateSettings::additionalPersonSupplement($conexion);
+        if ($ninos > 0) {
+            $suplementoNinosTotal = $ninos * $suplementoTarifa * $noches;
+        }
+    } catch (\Throwable) {
+        $suplementoNinosTotal = 0.0;
+    }
+
+    $subtotalNeto = $subtotalHabitaciones + $suplementoNinosTotal;
+    $iva = round($subtotalNeto * 0.19, 2);
+    $totalGeneral = round($subtotalNeto + $iva, 2);
+
+    $montoCobrado = ($porcentaje_pago === 50) ? round($totalGeneral * 0.5, 2) : $totalGeneral;
+    $saldoPendiente = round($totalGeneral - $montoCobrado, 2);
+    $modalidadDesc = ($porcentaje_pago === 50) ? 'Abono inicial (50%)' : 'Pago Total (100%)';
+
+    $notasData = [
+        'adultos' => $adultos,
+        'ninos' => $ninos,
+        'noches' => $noches,
+        'porcentaje_pago' => $porcentaje_pago,
+        'modalidad_pago' => $modalidadDesc,
+        'monto_cobrado' => $montoCobrado,
+        'saldo_pendiente' => $saldoPendiente,
+        'metodo_pago' => $metodo_pago,
+        'peticion_especial' => $peticion_especial,
+        'subtotal' => $subtotalNeto,
+        'iva' => $iva,
+        'total' => $totalGeneral
+    ];
+    $notasJson = json_encode($notasData, JSON_UNESCAPED_UNICODE);
+
+    // 3. Insertar reserva
+    $fecEntStr = $fec_ent_res . ' 15:00:00';
+    $fecSalStr = $fec_sal_res . ' 12:00:00';
     $estadoInicial = 'Pendiente';
 
-    $stmtRes = $conexion->prepare("INSERT INTO reservas (fec_res, fec_ent_res, fec_sal_res, est_res, not_res, id_usu_res) VALUES (NOW(), ?, ?, ?, ?, ?)");
-    $stmtRes->bind_param('ssssi', $fecEntDateTime, $fecSalDateTime, $estadoInicial, $notasJson, $id_usu_res);
+    $stmtRes = $conexion->prepare(
+        "INSERT INTO reservas (fec_res, fec_ent_res, fec_sal_res, est_res, not_res, id_usu_res, eliminada) 
+         VALUES (NOW(), ?, ?, ?, ?, ?, 0)"
+    );
+    $stmtRes->bind_param('ssssi', $fecEntStr, $fecSalStr, $estadoInicial, $notasJson, $id_usu_res);
     $stmtRes->execute();
-    $cod_res = $conexion->insert_id;
+    $cod_res = (int) $conexion->insert_id;
     $stmtRes->close();
 
-    // 2. Insertar en `detalle` por cada habitación
-    $stmtDet = $conexion->prepare("INSERT INTO detalle (can_noc_det, cod_res_det, cod_hab_det, precio_noche_det) VALUES (?, ?, ?, ?)");
-    foreach ($habitaciones as $hab) {
-        $codHab = (int) $hab['cod_hab'];
-        $precioNoche = (float) ($hab['precio_noche'] ?? 90000);
-        $stmtDet->bind_param('iiid', $noches, $cod_res, $codHab, $precioNoche);
+    // 4. Insertar detalles de habitaciones con precio_noche_det congelado
+    $stmtDet = $conexion->prepare(
+        "INSERT INTO detalle (can_noc_det, cod_res_det, cod_hab_det, precio_noche_det) VALUES (?, ?, ?, ?)"
+    );
+    foreach ($habIds as $hId) {
+        $precioSnapshot = $detallesPorHabitacion[$hId]['precio_noche'] ?? 90000.0;
+        $stmtDet->bind_param('iiid', $noches, $cod_res, $hId, $precioSnapshot);
         $stmtDet->execute();
     }
     $stmtDet->close();
 
-    // 3. Insertar en `pagos`
-    $referencia = 'REF-MOB-' . time() . '-' . $cod_res;
-    $estadoPago = ($metodo_pago === 'Recepción' || $metodo_pago === 'En Recepción') ? 'Pendiente' : 'Aprobado';
-    $stmtPago = $conexion->prepare("INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, fecha_pago, concepto) VALUES (?, ?, ?, ?, ?, NOW(), 'alojamiento')");
-    $stmtPago->bind_param('idsss', $cod_res, $totalGeneral, $metodo_pago, $referencia, $estadoPago);
-    $stmtPago->execute();
-    $stmtPago->close();
-
-    // 4. Insertar folio en `factura`
+    // 5. Insertar folio preliminar de factura
     $folio = 'FAC-' . $cod_res;
-    $stmtFac = $conexion->prepare("INSERT INTO factura (fech_fac, tot_fac, est_fac, cod_res_fac, folio, tipo_fac, metodo_pago_fac) VALUES (NOW(), ?, 'Pendiente', ?, ?, 'alojamiento', ?)");
-    $stmtFac->bind_param('diss', $totalGeneral, $cod_res, $folio, $metodo_pago);
+    $stmtFac = $conexion->prepare(
+        "INSERT INTO factura (fech_fac, tot_fac, est_fac, cod_res_fac, folio, tipo_fac, metodo_pago_fac, detalle_fac)
+         VALUES (NOW(), ?, 'Pendiente', ?, ?, 'alojamiento', ?, ?)"
+    );
+    $stmtFac->bind_param('disss', $totalGeneral, $cod_res, $folio, $metodo_pago, $notasJson);
     $stmtFac->execute();
     $stmtFac->close();
 
-    // Confirmar transacción
+    // 6. Registrar pago (porcentaje 100% o abono 50%)
+    $referencia = 'REF-MOB-' . time() . '-' . $cod_res;
+    $stmtPago = $conexion->prepare(
+        "INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, fecha_pago, concepto) 
+         VALUES (?, ?, ?, ?, 'Pendiente', NOW(), ?)"
+    );
+    $stmtPago->bind_param('idsss', $cod_res, $montoCobrado, $metodo_pago, $referencia, $modalidadDesc);
+    $stmtPago->execute();
+    $stmtPago->close();
+
     $conexion->commit();
 
-    echo json_encode([
-        'success' => true,
-        'message' => 'Reserva creada exitosamente en MariaDB.',
+    Logger::registrarLog('INFO', 'Reserva creada exitosamente vía API móvil', [
         'cod_res' => $cod_res,
         'folio' => $folio,
-        'total' => $totalGeneral
-    ], JSON_UNESCAPED_UNICODE);
+        'total' => $totalGeneral,
+        'porcentaje_pago' => $porcentaje_pago,
+        'monto_cobrado' => $montoCobrado,
+        'id_usu' => $id_usu_res
+    ]);
 
-} catch (Exception $e) {
+    responderJson(true, 'Reserva creada exitosamente.', [
+        'cod_res' => $cod_res,
+        'folio' => $folio,
+        'fec_ent_res' => $fec_ent_res,
+        'fec_sal_res' => $fec_sal_res,
+        'noches' => $noches,
+        'total' => $totalGeneral,
+        'porcentaje_pago' => $porcentaje_pago,
+        'modalidad_pago' => $modalidadDesc,
+        'monto_cobrado' => $montoCobrado,
+        'saldo_pendiente' => $saldoPendiente,
+        'subtotal' => $subtotalNeto,
+        'iva' => $iva,
+        'metodo_pago' => $metodo_pago,
+        'referencia_pago' => $referencia,
+        'estado' => $estadoInicial
+    ], 201);
+
+} catch (\Throwable $ex) {
     $conexion->rollback();
-    http_response_code(500);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Error al guardar reserva: ' . $e->getMessage()
-    ], JSON_UNESCAPED_UNICODE);
+    Logger::registrarLog('ERROR', 'Fallo al guardar reserva móvil', ['error' => $ex->getMessage()]);
+    responderJson(false, 'Error al procesar la reserva: ' . $ex->getMessage(), null, 500);
 }
