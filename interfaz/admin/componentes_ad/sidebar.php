@@ -25,6 +25,9 @@
         <button data-permiso="reservas.ver" onclick="navegar('reservas', this)" aria-label="Reservas" title="Reservas" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">
             <span class="material-symbols-outlined">calendar_month</span><span class="text-sm font-bold">Reservas</span>
         </button>
+        <button data-permiso="reservas.ver" onclick="navegar('historial_reservas', this)" aria-label="Historial de reservas" title="Historial de reservas" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">
+            <span class="material-symbols-outlined">history</span><span class="text-sm font-bold">Historial de reservas</span>
+        </button>
         <!-- Nueva Sección: ítem de navegación para Experiencias -->
         <button data-permiso="experiencias.ver" onclick="navegar('experiencias', this)" aria-label="Experiencias" title="Experiencias" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">
             <span class="material-symbols-outlined">celebration</span><span class="text-sm font-bold">Experiencias</span>
@@ -48,6 +51,9 @@
         <!-- Modificación: Se aplicó el mismo estilo de item de navegación del panel empleado. -->
         <button data-permiso="finanzas.ver" onclick="navegar('finanzas', this)" aria-label="Finanzas" title="Finanzas" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">
             <span class="material-symbols-outlined">payments</span><span class="text-sm font-bold">Finanzas</span>
+        </button>
+        <button data-permiso="finanzas.ver" onclick="navegar('facturas', this)" aria-label="Facturas" title="Facturas" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">
+            <span class="material-symbols-outlined">receipt_long</span><span class="text-sm font-bold">Facturas</span>
         </button>
 
         <button data-permiso="reembolsos.ver" onclick="navegar('reembolsos', this)" aria-label="Reembolsos" title="Reembolsos" class="nav-item relative flex items-center gap-4 px-8 py-4 text-slate-400 hover:text-primary transition-all">

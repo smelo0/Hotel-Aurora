@@ -70,7 +70,7 @@ $busquedaReservas = filter_input(INPUT_GET, 'admin_reservas_busqueda', FILTER_UN
 $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReservas, 0, 100, 'UTF-8')) : '';
 ?>
 <section id="sec-reservas" class="seccion-contenido hidden">
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
         <div class="flex justify-between items-end mb-8">
             <div>
                 <h3 class="text-2xl font-black text-primary tracking-tight">Gestión de Reservas</h3>
@@ -93,6 +93,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             </div>
         </div>
 
+        <div class="admin-table-scroll">
         <table class="w-full text-left">
             <thead class="bg-slate-50 text-[10px] font-black text-slate-400 uppercase tracking-widest border-b border-slate-200">
                 <tr>
@@ -181,6 +182,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                         if ($estado === 'Pendiente') $color_clase = 'bg-amber-100 text-amber-700';
                         if ($estado === 'En Casa') $color_clase = 'bg-blue-100 text-blue-700';
                         if ($estado === 'Cancelada') $color_clase = 'bg-red-100 text-red-700';
+                        if ($estado === 'No-show') $color_clase = 'bg-red-100 text-red-700';
 
                         $habitacionesAsignadas = [];
                         foreach (explode('||', (string) ($reserva['habitaciones'] ?? '')) as $habitacionItem) {
@@ -370,6 +372,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 ?>
             </tbody>
         </table>
+        </div>
 
         <!-- Paginación -->
         <div id="reservasPaginacion" class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
@@ -538,6 +541,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                             <option value="En Casa">En Casa</option>
                             <option value="Finalizada">Finalizada</option>
                             <option value="Cancelada">Cancelada</option>
+                            <option value="No-show">No-show</option>
                         </select>
                         <p id="editEstadoAvisoCobro" class="mt-2 hidden text-xs font-bold text-rose-600">No se puede cancelar porque esta reserva ya tiene cobros registrados.</p>
                     </div>

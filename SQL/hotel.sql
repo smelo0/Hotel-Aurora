@@ -296,9 +296,25 @@ CREATE TABLE `reservas` (
   `fec_res` datetime DEFAULT current_timestamp(),
   `fec_ent_res` datetime NOT NULL,
   `fec_sal_res` datetime NOT NULL,
+  `fec_ent_real` datetime DEFAULT NULL,
+  `fec_sal_real` datetime DEFAULT NULL,
   `est_res` varchar(20) DEFAULT 'Pendiente',
   `not_res` text DEFAULT NULL,
+  `origen_res` varchar(30) NOT NULL DEFAULT 'No registrado',
   `id_usu_res` bigint(20) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `reserva_historial` (
+  `id_historial` bigint(20) NOT NULL AUTO_INCREMENT,
+  `cod_res_hist` bigint(20) NOT NULL,
+  `tipo_evento` varchar(30) NOT NULL DEFAULT 'reserva',
+  `id_entidad` bigint(20) DEFAULT NULL,
+  `descripcion` varchar(500) NOT NULL,
+  `id_usuario` bigint(20) DEFAULT NULL,
+  `creado_en` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id_historial`),
+  KEY `idx_reserva_historial_reserva` (`cod_res_hist`, `creado_en`),
+  KEY `idx_reserva_historial_entidad` (`tipo_evento`, `id_entidad`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 --

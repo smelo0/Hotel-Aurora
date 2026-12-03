@@ -28,7 +28,7 @@ $clasesEstadoPago = [
 ?>
 <section id="sec-finanzas" class="seccion-contenido hidden">
     <div class="space-y-8">
-        <div class="rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
+        <div class="admin-section-panel rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
             <div class="mb-8">
                 <h3 class="text-2xl font-black tracking-tight text-primary">Historial financiero</h3>
                 <p class="mt-1 text-sm text-slate-500">El total por cliente suma pagos aprobados de reservas, experiencias y room service registrados como pagados. Las experiencias se administran manualmente.</p>
@@ -246,7 +246,6 @@ $clasesEstadoPago = [
             });
         })();
         </script>
-        <?php require __DIR__ . '/../../../includes/facturas_historial.php'; ?>
     </div>
 </section>
 <script>

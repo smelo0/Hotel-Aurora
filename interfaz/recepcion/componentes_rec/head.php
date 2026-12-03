@@ -43,5 +43,6 @@
         };
     </script>
 
-    <link rel="stylesheet" href="../admin/CSS/estilos_ad.css?v=2">
+    <link rel="stylesheet" href="../admin/CSS/estilos_ad.css?v=6">
+    <?php include __DIR__ . '/../../../includes/interface_head.php'; ?>
 </head>

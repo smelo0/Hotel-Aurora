@@ -5,7 +5,7 @@ require_once __DIR__ . '/../../../configuracion/permiso.php';
 if (!usuario_tiene_permiso($conexion, 'habitaciones.ver')) { return; }
 ?>
 <section id="sec-habitaciones" class="seccion-contenido hidden fade-in">
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
         <div class="mb-8 flex flex-wrap justify-between items-end gap-4">
             <div>
                 <h3 class="text-2xl font-black text-primary tracking-tight">Habitaciones</h3>

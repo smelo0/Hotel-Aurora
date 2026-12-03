@@ -6,6 +6,8 @@ require_once '../configuracion/permiso.php';
 // Incluimos Composer y la clase Logger
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateSchemaMigrator.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 use App\Logger;
 
 /**
@@ -26,6 +28,7 @@ header('Content-Type: application/json; charset=utf-8');
 /**@var mysqli $conexion */
 exigir_permiso($conexion, 'reservas.editar');
 \App\Reserva\RoomRateSchemaMigrator::ensure($conexion);
+\App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 
 // Obtenemos el ID del usuario actual de la sesión para auditoría
 $idUsuarioLog = $_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0;
@@ -54,7 +57,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             throw new RuntimeException('metodo_pago_invalido');
         }
 
-        if ($accion === 'guardar' && !in_array($estadoSolicitado, ['Pendiente', 'Confirmada', 'En Casa', 'Cancelada', 'Finalizada'], true)) {
+        if ($accion === 'guardar' && !in_array($estadoSolicitado, ['Pendiente', 'Confirmada', 'En Casa', 'Cancelada', 'Finalizada', 'No-show'], true)) {
             throw new RuntimeException('estado_invalido');
         }
 
@@ -82,6 +85,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             throw new RuntimeException('reserva_no_encontrada');
         }
         $notas = (string) ($reservaActual['not_res'] ?? '');
+        if ($estadoSolicitado === 'No-show') {
+            if (!in_array(mb_strtolower(trim((string) $reservaActual['est_res'])), ['pendiente', 'confirmada'], true)) {
+                throw new RuntimeException('no_show_estado_invalido');
+            }
+            if (new DateTimeImmutable((string) $reservaActual['fec_ent_res']) > new DateTimeImmutable('now')) {
+                throw new RuntimeException('no_show_antes_del_checkin');
+            }
+        }
 
         if (
             $accion === 'guardar'
@@ -210,11 +221,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
         }
 
-        $sqlActualizarReserva = 'UPDATE reservas SET est_res = ?, not_res = ? WHERE cod_res = ?';
+        $registrarCheckinReal = $estadoFinal === 'En Casa' && $reservaActual['est_res'] !== 'En Casa' ? 1 : 0;
+        $registrarCheckoutReal = $estadoFinal === 'Finalizada' && $reservaActual['est_res'] !== 'Finalizada' ? 1 : 0;
+        $sqlActualizarReserva = "UPDATE reservas
+                                 SET fec_ent_real = CASE WHEN ? = 1 THEN COALESCE(fec_ent_real, CURRENT_TIMESTAMP) ELSE fec_ent_real END,
+                                     fec_sal_real = CASE WHEN ? = 1 THEN COALESCE(fec_sal_real, CURRENT_TIMESTAMP) ELSE fec_sal_real END,
+                                     est_res = ?, not_res = ?
+                                 WHERE cod_res = ?";
         $stmtActualizarReserva = $conexion->prepare($sqlActualizarReserva);
-        $stmtActualizarReserva->bind_param('ssi', $estadoFinal, $notas, $cod_res);
+        $stmtActualizarReserva->bind_param('iissi', $registrarCheckinReal, $registrarCheckoutReal, $estadoFinal, $notas, $cod_res);
         $stmtActualizarReserva->execute();
         $stmtActualizarReserva->close();
+        if ((string) $reservaActual['est_res'] !== $estadoFinal) {
+            \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+                $conexion,
+                $cod_res,
+                'reserva',
+                'Estado actualizado: ' . (string) $reservaActual['est_res'] . ' → ' . $estadoFinal . '.',
+                (int) $idUsuarioLog > 0 ? (int) $idUsuarioLog : null
+            );
+        }
 
         $sqlActualizada = "SELECT r.cod_res, u.nom_usu, u.corr_usu, r.fec_ent_res, r.fec_sal_res,
                                   r.est_res, r.not_res, d.cod_hab_det, h.num_hab, h.tipo_hab
@@ -345,6 +371,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             'metodo_pago_invalido' => 'Selecciona un método de pago válido.',
             'cobro_en_modal' => 'Los cobros se hacen desde el modal de la reserva (Reservas > Editar).',
             'estado_invalido' => 'Selecciona un estado válido.',
+            'no_show_estado_invalido' => 'Solo puedes marcar como No-show una reserva pendiente o confirmada.',
+            'no_show_antes_del_checkin' => 'No puedes marcar como No-show antes de la fecha y hora de check-in.',
             'habitacion_invalida' => 'La habitación indicada no es válida.',
             'habitacion_no_disponible' => 'La habitación no está disponible para las fechas de esta reserva.',
             'habitacion_no_existe' => 'La habitación indicada no es válida.',

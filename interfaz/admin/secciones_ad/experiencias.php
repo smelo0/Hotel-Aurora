@@ -5,7 +5,7 @@ require_once '../../configuracion/permiso.php';
 if (!usuario_tiene_permiso($conexion, 'experiencias.ver')) { return; }
 ?>
 <section id="sec-experiencias" class="seccion-contenido hidden fade-in">
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
         <div class="mb-8 flex flex-wrap justify-between items-end gap-4">
             <div><h3 class="text-2xl font-black text-primary tracking-tight">Experiencias</h3><p class="text-xs text-slate-400 mt-1">Administra las tarjetas que ven los huéspedes en la sección "Experiencias" del sitio.</p></div>
             <div class="flex flex-wrap gap-3">
@@ -16,7 +16,7 @@ if (!usuario_tiene_permiso($conexion, 'experiencias.ver')) { return; }
         <div id="mensajeExperiencias" class="hidden mb-5 rounded-lg px-4 py-3 text-sm font-bold"></div>
         <div class="border border-slate-200 rounded-xl overflow-x-auto"><table class="w-full min-w-[850px] text-left"><thead class="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500"><tr><th class="px-6 py-4">Imagen</th><th class="px-6 py-4">Categoría</th><th class="px-6 py-4">Nombre y opciones</th><th class="px-6 py-4">Horarios</th><th class="px-6 py-4 text-right">Acciones</th></tr></thead><tbody id="tablaExperiencias" class="divide-y divide-slate-100 text-sm"></tbody></table></div>
     </div>
-    <div class="mt-8 rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
+    <div class="admin-section-panel mt-8 rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
         <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
             <div><h3 class="text-2xl font-black text-primary tracking-tight">Historial de experiencias programadas</h3><p class="mt-1 text-xs text-slate-400">Solicitudes de los clientes, sus elecciones por persona y el horario reservado.</p></div>
             <div class="flex flex-wrap items-center justify-end gap-2">

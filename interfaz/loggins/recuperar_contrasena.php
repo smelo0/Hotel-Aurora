@@ -27,8 +27,9 @@ if (isset($_GET['error'])) {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Recuperar contraseña | Hotel Aurora</title>
     <link rel="stylesheet" href="../../assets/css/index_usu.css?v=2">
+    <?php include __DIR__ . '/../../includes/interface_head.php'; ?>
 </head>
-<body>
+<body class="login-page">
     <div class="form-card">
         <span class="flex-logo">
             <img class="logo" src="../../assets/images/logo.jpeg" alt="Hotel Aurora Logo">

@@ -1,12 +1,12 @@
 <?php
 /**
- * Historial de facturas (ver e imprimir). Se incluye en Finanzas (admin) y en Recepción.
+ * Historial de facturas (ver e imprimir). Se incluye en Admin y en Recepción.
  * Usa controladores/facturas.php y la función imprimirFacturaReserva() de admin.js.
  * Variable opcional: $facturasApiUrl (por defecto '../../controladores/facturas.php').
  */
 $facturasApiUrl = $facturasApiUrl ?? '../../controladores/facturas.php';
 ?>
-<div id="facturasHistorial" data-api="<?php echo htmlspecialchars($facturasApiUrl, ENT_QUOTES, 'UTF-8'); ?>" class="rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
+<div id="facturasHistorial" data-api="<?php echo htmlspecialchars($facturasApiUrl, ENT_QUOTES, 'UTF-8'); ?>" class="admin-section-panel rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
     <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
             <h3 class="text-2xl font-black tracking-tight text-primary">Historial de facturas</h3>

@@ -1,0 +1,320 @@
+:root {
+    --ui-primary: #2c5e5e;
+    --ui-canvas: #f3f6f7;
+    --ui-panel: #ffffff;
+    --ui-panel-soft: #f8fafb;
+    --ui-border: #dfe7e7;
+    --ui-ink: #1a3b3b;
+    --ui-muted: #64748b;
+}
+
+html.ui-angular body * {
+    border-radius: 3px !important;
+}
+
+html.dark {
+    color-scheme: dark;
+    --ui-canvas: #101819;
+    --ui-panel: #172123;
+    --ui-panel-soft: #202c2e;
+    --ui-border: #2a3a3c;
+    --ui-ink: #e5eeee;
+    --ui-muted: #9aabad;
+}
+
+html.dark body {
+    background-color: var(--ui-canvas);
+    color: var(--ui-ink);
+}
+
+html.dark .bg-white,
+html.dark .bg-surface,
+html.dark .bg-gray-50,
+html.dark .bg-slate-50,
+html.dark .bg-slate-100,
+html.dark [class~="bg-white/90"],
+html.dark [class~="bg-white/95"] {
+    background-color: var(--ui-panel) !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-200,
+html.dark [class~="bg-[#EDF4FF]"],
+html.dark [class~="bg-[#E3EFFF]"] {
+    background-color: #293638 !important;
+}
+
+html.dark .text-heading,
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-slate-700,
+html.dark .text-slate-600,
+html.dark [class~="text-[#001D33]"] {
+    color: var(--ui-ink) !important;
+}
+
+html.dark .text-primary,
+html.dark [class~="text-[#0F4646]"] {
+    color: #9bd5ce !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400,
+html.dark [class~="text-[#404848]"],
+html.dark [class~="text-[#707978]"] {
+    color: var(--ui-muted) !important;
+}
+
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-300,
+html.dark [class~="border-primary/10"] {
+    border-color: var(--ui-border) !important;
+}
+
+html.dark input:not([type="checkbox"]):not([type="radio"]),
+html.dark select,
+html.dark textarea {
+    border-color: #354749;
+    background-color: #1b282a;
+    color: var(--ui-ink);
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+    color: var(--ui-muted);
+}
+
+html.dark .site-nav,
+html.dark .empleado-sidebar,
+html.dark .empleado-topbar,
+html.dark .admin-topbar,
+html.dark .recepcion-topbar,
+html.dark .panel-container,
+html.dark .metric-card,
+html.dark .habitacion-card {
+    border-color: var(--ui-border) !important;
+    background-color: var(--ui-panel) !important;
+    color: var(--ui-ink);
+}
+
+html.dark .empleado-task-panel {
+    border-left-color: var(--ui-border) !important;
+    background: var(--ui-panel) !important;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+}
+
+html.dark .empleado-task-panel #cabeceraColaTareas,
+html.dark .empleado-task-panel #contenedorTareas {
+    border-color: var(--ui-border) !important;
+    background: var(--ui-panel) !important;
+}
+
+html.dark .empleado-task-panel #cabeceraColaTareas,
+html.dark .empleado-task-panel #cabeceraColaTareas .material-symbols-outlined,
+html.dark .empleado-task-panel #tituloColaTareas,
+html.dark .empleado-task-panel #flechaCerrarColaTareas,
+html.dark .empleado-task-panel #botonColaTareas {
+    color: #b6f0e8 !important;
+}
+
+html.dark .glass-card,
+html.dark .glass-section,
+html.dark .room-card,
+html.dark .section-card {
+    border-color: var(--ui-border);
+    background: rgba(23, 33, 35, 0.94);
+    color: var(--ui-ink);
+}
+
+html.dark .booking-control,
+html.dark .guest-popover__panel,
+html.dark .system-help__panel,
+html.dark .activity-modal,
+html.dark .activity-modal__form {
+    border-color: var(--ui-border);
+    background: var(--ui-panel);
+    color: var(--ui-ink);
+}
+
+html.dark .empleado-sidebar .nav-item,
+html.dark .empleado-sidebar .nav-item span:last-child,
+html.dark .empleado-topbar h2,
+html.dark .empleado-topbar #tituloCabecera,
+html.dark .empleado-topbar #fechaHoy {
+    color: var(--ui-ink) !important;
+}
+
+html.dark .empleado-sidebar .active-nav {
+    background: #244442 !important;
+}
+
+html.dark .empleado-sidebar .active-nav,
+html.dark .empleado-sidebar .active-nav span:last-child,
+html.dark .empleado-sidebar .active-nav .material-symbols-outlined {
+    color: #b6f0e8 !important;
+}
+
+html.dark .room-service-column--pending {
+    border-color: #786331 !important;
+    background: #292317 !important;
+}
+
+html.dark .room-service-column--pending h3,
+html.dark .room-service-column--pending > div > span {
+    color: #ffda85 !important;
+}
+
+html.dark .room-service-column--pending > div > span {
+    background: #45371d !important;
+}
+
+html.dark .room-service-column--preparing {
+    border-color: #41647a !important;
+    background: #192630 !important;
+}
+
+html.dark .room-service-column--preparing h3,
+html.dark .room-service-column--preparing > div > span {
+    color: #9dd7ff !important;
+}
+
+html.dark .room-service-column--preparing > div > span {
+    background: #203d50 !important;
+}
+
+html.dark .room-service-column--delivered {
+    border-color: #3c705a !important;
+    background: #192820 !important;
+}
+
+html.dark .room-service-column--delivered h3,
+html.dark .room-service-column--delivered > div > span {
+    color: #a7e8bd !important;
+}
+
+html.dark .room-service-column--delivered > div > span {
+    background: #244a35 !important;
+}
+
+html.dark #rsEmpleadoColumnas [class~="bg-white/60"] {
+    border-color: #526669 !important;
+    background: #202c2e !important;
+    color: #c7d4d4 !important;
+}
+
+html.dark .room-service-column article {
+    border-color: var(--ui-border) !important;
+    background: var(--ui-panel) !important;
+    color: var(--ui-ink);
+}
+
+html.dark .room-service-column .text-slate-600 {
+    color: #c7d4d4 !important;
+}
+
+html.dark .room-service-column [class~="bg-amber-50"] {
+    border: 1px solid #786331;
+    background: #332a18 !important;
+    color: #ffda85 !important;
+}
+
+.interface-controls {
+    position: fixed;
+    top: 0.85rem;
+    right: 0.85rem;
+    z-index: 150;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+}
+
+.interface-theme-toggle {
+    display: inline-flex;
+    width: 2.35rem;
+    height: 2.35rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--ui-border);
+    background: var(--ui-panel);
+    color: var(--ui-primary);
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.interface-theme-toggle:hover {
+    background: var(--ui-panel-soft);
+}
+
+.interface-theme-toggle:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: 2px;
+}
+
+.interface-theme-toggle svg {
+    width: 1.1rem;
+    height: 1.1rem;
+}
+
+.site-nav .interface-controls,
+.admin-topbar .interface-controls,
+.empleado-topbar .interface-controls,
+.recepcion-topbar .interface-controls,
+header .interface-controls {
+    position: static;
+    z-index: auto;
+}
+
+.site-nav .interface-controls {
+    flex: 0 0 auto;
+}
+
+.portal-header__account {
+    flex-wrap: wrap;
+}
+
+.interface-page-header {
+    flex-wrap: wrap;
+}
+
+.admin-topbar-controls .interface-controls,
+.empleado-topbar .interface-controls,
+.recepcion-topbar .interface-controls {
+    gap: 0.5rem;
+}
+
+.login-page {
+    padding-top: 4.5rem;
+}
+
+html.dark .interface-theme-toggle {
+    border-color: var(--ui-border);
+    background: var(--ui-panel-soft);
+    color: #a4d8d2;
+}
+
+@media (max-width: 640px) {
+    .interface-controls {
+        top: 0.5rem;
+        right: 0.5rem;
+    }
+
+    .site-nav .interface-controls {
+        gap: 0.25rem;
+    }
+
+    .site-nav .interface-theme-toggle {
+        width: 1.8rem;
+        height: 1.75rem;
+    }
+
+    .interface-page-header > :last-child {
+        margin-left: auto;
+    }
+
+    .login-page {
+        padding-top: 4rem;
+    }
+}

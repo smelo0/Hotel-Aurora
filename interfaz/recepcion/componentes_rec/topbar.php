@@ -1,4 +1,4 @@
-<header class="flex-1 min-w-full flex items-center justify-between px-12 h-24 bg-[#f8fbfb]/90 backdrop-blur-md sticky top-0 z-30 border-b border-primary/10 shadow-sm">
+<header class="recepcion-topbar flex-1 min-w-full flex items-center justify-between px-12 h-24 bg-[#f8fbfb]/90 backdrop-blur-md sticky top-0 z-30 border-b border-primary/10 shadow-sm">
     <div>
         <h2 class="font-headline font-black text-primary text-2xl tracking-tight">
             Hola, <?php echo htmlspecialchars(explode(' ', (string) $_SESSION['emp_auth']['nombre_usuario'])[0], ENT_QUOTES, 'UTF-8'); ?>

@@ -15,8 +15,9 @@ export default defineConfig({
         name: 'Hotel Aurora - Gestión de Reservas y Cobros',
         short_name: 'Hotel Aurora',
         description: 'Gestión de Reservas y Cobros - Hotel Aurora',
-        theme_color: '#2C5E5E',
-        background_color: '#F7F9FF',
+        theme_color: '#f3f6f7',
+        background_color: '#f3f6f7',
+        lang: 'es',
         display: 'standalone',
         icons: [
           {

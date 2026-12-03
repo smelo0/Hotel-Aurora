@@ -289,8 +289,9 @@ $historialExperiencias = $portalData['historialExperiencias'];
     <?php if ($recaptchaSiteKey !== ''): ?>
         <script src="https://www.google.com/recaptcha/api.js" async defer></script>
     <?php endif; ?>
-    <link rel="stylesheet" href="assets/css/interfaz_usu.css?v=21">
+    <link rel="stylesheet" href="assets/css/interfaz_usu.css?v=28">
     <link rel="stylesheet" href="assets/css/animaciones_usu.css?v=2">
+    <?php include __DIR__ . '/includes/interface_head.php'; ?>
     <script>if ("IntersectionObserver" in window && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("anim-ready");</script>
     <script>
         window.PORTAL_CONFIG = <?php echo json_encode([
@@ -342,39 +343,55 @@ $historialExperiencias = $portalData['historialExperiencias'];
                     <p class="font-display text-xl leading-none text-white md:text-2xl">Hotel Aurora</p>
                 </div>
             </a>
-            <nav class="portal-header__navigation" aria-label="Secciones del portal">
+            <nav class="portal-header__navigation<?php echo $usuarioAutenticado ? ' portal-header__navigation--authenticated' : ''; ?>" aria-label="Secciones del portal">
                 <button type="button" data-portal-navigation="habitaciones" aria-current="page" class="portal-header__link is-active">
+                    <span class="material-symbols-outlined" aria-hidden="true">bed</span>
                     <span>Habitaciones</span>
                 </button>
                 <button type="button" data-portal-navigation="experiencias" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">local_activity</span>
                     <span>Experiencias</span>
+                </button>
+                <button type="button" data-portal-navigation="hotel" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">hotel</span>
+                    <span>El hotel</span>
+                </button>
+                <button type="button" data-portal-navigation="contacto" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">mail</span>
+                    <span>Contacto</span>
                 </button>
                 <?php if ($usuarioAutenticado): ?>
                     <button type="button" data-portal-navigation="roomservice" class="portal-header__link">
+                        <span class="material-symbols-outlined" aria-hidden="true">room_service</span>
                         <span>Room service</span>
                     </button>
                     <button type="button" data-portal-navigation="reservas" class="portal-header__link">
+                        <span class="material-symbols-outlined" aria-hidden="true">event_note</span>
                         <span>Historial de Reservas</span>
                     </button>
                 <?php endif; ?>
-            </div>
+            </nav>
 
-            <div class="flex items-center gap-3">
+            <div class="portal-header__account flex items-center gap-3">
                 <?php include __DIR__ . "/includes/translate.php";?>
                 <?php if ($usuarioAutenticado): ?>
                     <span class="hidden rounded-full border border-white/12 bg-white/10 px-4 py-2 text-sm font-semibold text-white md:inline-flex">
                         Hola, <?php echo e($usuarioNombre); ?>
                     </span>
                     <button id="logoutButton" type="button" aria-label="Cerrar sesión" class="hero-button secondary-button px-3 py-2 text-xs sm:px-4 sm:py-3 sm:text-sm">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">logout</span>
                         <span class="hidden sm:inline">Cerrar sesión</span>
                         <span class="sm:hidden">Salir</span>
                     </button>
                 <?php else: ?>
-                    <a href="interfaz/loggins/index_usu.php" class="hero-button secondary-button px-4 py-3 text-sm">
-                        Iniciar sesión
+                    <a href="interfaz/loggins/index_usu.php" aria-label="Iniciar sesión" class="portal-auth-link hero-button secondary-button">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">login</span>
+                        <span class="sm:hidden">Entrar</span>
+                        <span class="hidden sm:inline">Iniciar sesión</span>
                     </a>
-                    <a href="interfaz/loggins/index_usu.php?vista=registro" class="hero-button bg-white px-4 py-3 text-sm font-extrabold text-slate-900">
-                        Registrarse
+                    <a href="interfaz/loggins/index_usu.php?vista=registro" aria-label="Registrarse" class="portal-auth-link hero-button bg-white font-extrabold text-slate-900">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">person_add</span>
+                        <span>Registrarse</span>
                     </a>
                 <?php endif; ?>
             </div>
@@ -838,6 +855,37 @@ $historialExperiencias = $portalData['historialExperiencias'];
             </div>
         </section>
 
+        <section id="hotel" data-portal-panel="hotel" class="mx-auto mt-10 max-w-7xl scroll-mt-24 reveal">
+            <div class="grid gap-8 border border-white/15 bg-slate-950/60 p-6 text-white shadow-[0_20px_60px_rgba(15,23,42,0.2)] md:grid-cols-[0.9fr_1.1fr] md:p-10">
+                <div class="flex flex-col items-start justify-center">
+                    <p class="text-xs font-black uppercase tracking-[0.22em] text-emerald-300">Hotel Aurora</p>
+                    <h2 class="mt-3 font-display text-3xl font-bold leading-tight md:text-4xl">Hospitalidad frente al mar, para disfrutar sin prisas.</h2>
+                    <p class="mt-4 max-w-xl text-sm leading-7 text-white/75">Somos un hotel boutique pensado para quienes buscan calma, atención cercana y una estadía sencilla de planear, desde elegir una habitación hasta descubrir nuevas experiencias.</p>
+                    <a href="interfaz/institucional/quienes_somos.php" class="hero-button secondary-button mt-6 inline-flex min-h-11 items-center gap-2 px-4 py-3 text-sm">
+                        <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+                        <span>Conoce nuestra propuesta</span>
+                    </a>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <article class="border border-white/10 bg-white/5 p-5">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">support_agent</span>
+                        <h3 class="mt-3 font-bold text-white">Atención cercana</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Acompañamiento personalizado en cada etapa de tu estadía.</p>
+                    </article>
+                    <article class="border border-white/10 bg-white/5 p-5">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">event_available</span>
+                        <h3 class="mt-3 font-bold text-white">Reserva clara</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Planea tu visita con información de habitaciones y experiencias en un solo lugar.</p>
+                    </article>
+                    <article class="border border-white/10 bg-white/5 p-5 sm:col-span-2">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">waves</span>
+                        <h3 class="mt-3 font-bold text-white">Calma costera</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Un entorno frente al mar pensado para descansar y disfrutar con tranquilidad.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
         <?php if ($usuarioAutenticado): ?>
 <section id="room-service" data-portal-panel="roomservice" class="mx-auto mt-10 max-w-7xl scroll-mt-24 reveal">
     <div class="rounded-[34px] border-8 border-slate-300/30 bg-transparent px-6 py-8 text-white shadow-[0_20px_60px_rgba(15,23,42,0.15)] md:px-12">
@@ -1076,7 +1124,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
 <?php endif; ?>
     </main>
 
-    <footer class="px-4 pt-14 pb-8 md:px-6 text-sm" style="background: rgba(9, 14, 26, 0.55); border-top: 1px solid rgba(255,255,255,0.1);">
+    <footer id="contacto" data-portal-panel="contacto" class="scroll-mt-24 px-4 pt-14 pb-8 md:px-6 text-sm" style="background: rgba(9, 14, 26, 0.55); border-top: 1px solid rgba(255,255,255,0.1);">
         <div class="max-w-6xl mx-auto grid grid-cols-2 gap-x-6 gap-y-10 md:grid-cols-4">
 
             <div>
@@ -1381,7 +1429,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
 
     <script src="assets/js/animaciones_usu.js?v=2"></script>
     <script src="assets/js/factura_visor.js?v=1"></script>
-    <script src="assets/js/interfaz_usu.js?v=36"></script>
+    <script src="assets/js/interfaz_usu.js?v=38"></script>
     <?php require_once 'includes/banner_cookies.php'; ?>
     <?php
     $privacyPolicyCookiesUrl = 'interfaz/legal/politica_cookies.php';

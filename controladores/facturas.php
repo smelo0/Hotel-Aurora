@@ -28,6 +28,7 @@ function facturas_responder(int $codigo, array $datos): never
 
 /** @var mysqli $conexion */
 $idEmpleado = (int) ($_SESSION['emp_auth']['id_usuario'] ?? 0);
+$rolEmpleado = (int) ($_SESSION['emp_auth']['rol_usuario'] ?? 0);
 if ($idEmpleado < 1) {
     facturas_responder(401, ['status' => 'error', 'mensaje' => 'Inicia sesión como personal del hotel.']);
 }
@@ -39,7 +40,9 @@ $accion = (string) ($_POST['accion'] ?? $_GET['accion'] ?? '');
 try {
     $repo = new FacturaHistorial($conexion);
     $accesoTemporal = $repo->accesoTemporalVigente($idEmpleado);
-    $accesoTotal = usuario_tiene_permiso($conexion, 'facturas.ver_todas') || $accesoTemporal !== null;
+    $esRecepcionista = $rolEmpleado === FacturaHistorial::ROL_RECEPCIONISTA;
+    $permisoAccesoTotal = usuario_tiene_permiso($conexion, 'facturas.ver_todas');
+    $accesoTotal = $accesoTemporal !== null || (!$esRecepcionista && $permisoAccesoTotal);
     $puedeAprobar = usuario_tiene_permiso($conexion, 'facturas.aprobar_acceso');
 
     if ($accion === 'listar' && $metodo === 'GET') {
@@ -48,7 +51,7 @@ try {
             'status' => 'exito',
             'facturas' => $repo->listar($accesoTotal, (string) ($_GET['q'] ?? '')),
             'acceso_total' => $accesoTotal,
-            'acceso_temporal' => $accesoTemporal !== null && !usuario_tiene_permiso($conexion, 'facturas.ver_todas'),
+            'acceso_temporal' => $accesoTemporal !== null && ($esRecepcionista || !$permisoAccesoTotal),
             'vence_en' => $accesoTemporal['vence_en'] ?? null,
             'limite' => $accesoTotal ? null : FacturaHistorial::LIMITE_RECEPCION,
             'minutos_acceso' => FacturaHistorial::MINUTOS_ACCESO,

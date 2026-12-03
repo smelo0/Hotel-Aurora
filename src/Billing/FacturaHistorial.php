@@ -18,6 +18,7 @@ use RuntimeException;
  */
 final class FacturaHistorial
 {
+    public const ROL_RECEPCIONISTA = 7;
     public const LIMITE_RECEPCION = 5;
     public const MINUTOS_ACCESO = 60;
 

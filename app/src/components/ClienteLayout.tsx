@@ -3,6 +3,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ConfirmModal } from './ConfirmModal';
 import { CalendarSearch, BookmarkCheck, Receipt, User, LogOut } from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
 
 export const ClienteLayout: React.FC = () => {
   const { usuario, logout } = useAuth();
@@ -16,7 +17,7 @@ export const ClienteLayout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FF] text-[#001D33] flex flex-col justify-between max-w-[420px] mx-auto border-x border-slate-100 shadow-sm relative">
+    <div className="min-h-screen bg-surface text-on-surface flex flex-col justify-between max-w-[420px] mx-auto border-x border-slate-100 shadow-sm relative">
       {/* Barra Superior */}
       <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md px-4 py-3 border-b border-slate-100 flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -31,9 +32,10 @@ export const ClienteLayout: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
+          <ThemeToggle />
           <div className="text-right">
-            <p className="text-xs font-bold text-[#001D33] truncate max-w-[120px]">
+            <p className="text-xs font-bold text-[#001D33] truncate max-w-[72px]">
               {usuario?.nom_usu || 'Huésped'}
             </p>
             <p className="text-[10px] text-emerald-700 font-semibold">Cliente</p>

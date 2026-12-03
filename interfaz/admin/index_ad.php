@@ -146,12 +146,14 @@ if (($_GET['reservas_fragmento'] ?? '') === '1') {
             <?php
             require_once 'secciones_ad/dashboard.php';
             require_once 'secciones_ad/reservas.php';
+            require_once 'secciones_ad/historial_reservas.php';
             require_once 'secciones_ad/roles.php';
             require_once 'secciones_ad/experiencias.php';
             require_once 'secciones_ad/room_service.php';
             require_once 'secciones_ad/habitaciones.php';
             require_once 'secciones_ad/operaciones.php';
             require_once 'secciones_ad/finanzas.php';
+            require_once 'secciones_ad/facturas.php';
             require_once 'secciones_ad/reembolsos.php';
             require_once 'secciones_ad/panel_logs.php';
             ?>
@@ -241,7 +243,7 @@ if (($_GET['reservas_fragmento'] ?? '') === '1') {
         const CSRF_TOKEN = <?php echo json_encode($csrfToken); ?>;
     </script>
 
- <script src="js_ad/admin.js?v=25" onerror="this.onerror=null; this.src='../../assets/js/admin.js?v=25';"></script>
+ <script src="js_ad/admin.js?v=31" onerror="this.onerror=null; this.src='../../assets/js/admin.js?v=31';"></script>
     <script src="js_ad/scroll_admin.js?v=1"></script>
 
 <?php if (!empty($_SESSION['emp_auth'])): ?>

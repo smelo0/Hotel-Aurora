@@ -17,6 +17,7 @@ require_once __DIR__ . '/../configuracion/permiso.php';
 require_once __DIR__ . '/../vendor/autoload.php';
 
 use App\Logger;
+use App\Admin\AdminReservationHistoryRepository;
 use App\Reembolso\PoliticaReembolso;
 use App\Reembolso\ReembolsoRepository;
 
@@ -72,6 +73,14 @@ if (in_array($accion, ['cotizar', 'solicitar'], true)) {
         Logger::registrarLog('INFO', 'Reembolso solicitado por el huésped', [
             'id_usuario' => $idUsuario, 'cod_res' => $idReserva, 'id_reembolso' => $id,
         ]);
+        AdminReservationHistoryRepository::registrarEventoOpcional(
+            $conexion,
+            (int) $idReserva,
+            'reembolso',
+            'Solicitud de reembolso creada por el huésped.',
+            $idUsuario,
+            $id
+        );
         reembolso_responder(200, [
             'status' => 'exito',
             'mensaje' => 'Tu reserva fue cancelada y la solicitud de reembolso quedó registrada. El hotel la revisará y te contactará.',
@@ -101,6 +110,13 @@ if (in_array($accion, ['aprobar', 'rechazar', 'pagar', 'crear'], true)) {
             reembolso_responder(422, ['status' => 'error', 'mensaje' => $e->getMessage()]);
         }
         Logger::registrarLog('INFO', 'Reembolso creado por el personal', ['id_usuario' => $idAdminCrear, 'cod_res' => $idReserva, 'porcentaje' => $porcentaje]);
+        AdminReservationHistoryRepository::registrarEventoOpcional(
+            $conexion,
+            (int) $idReserva,
+            'reembolso',
+            'Reembolso creado por personal.',
+            $idAdminCrear
+        );
         reembolso_responder(200, ['status' => 'exito', 'mensaje' => $mensaje]);
     }
 
@@ -122,6 +138,30 @@ if (in_array($accion, ['aprobar', 'rechazar', 'pagar', 'crear'], true)) {
         reembolso_responder(422, ['status' => 'error', 'mensaje' => $e->getMessage()]);
     }
     Logger::registrarLog('INFO', 'Reembolso ' . $accion, ['id_usuario' => $idAdmin, 'id_reembolso' => $idReembolso]);
+    try {
+        $stmtReservaReembolso = $conexion->prepare('SELECT cod_res_reemb FROM reembolsos WHERE id_reembolso = ?');
+        $stmtReservaReembolso->bind_param('i', $idReembolso);
+        $stmtReservaReembolso->execute();
+        $stmtReservaReembolso->bind_result($idReservaReembolso);
+        $stmtReservaReembolso->fetch();
+        $stmtReservaReembolso->close();
+        if ((int) $idReservaReembolso > 0) {
+            AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                (int) $idReservaReembolso,
+                'reembolso',
+                'Reembolso ' . $accion . '.',
+                $idAdmin > 0 ? $idAdmin : null,
+                (int) $idReembolso
+            );
+        }
+    } catch (Throwable $error) {
+        Logger::registrarLog('ERROR', 'No se pudo asociar el cambio del reembolso al historial de la reserva', [
+            'id_usuario' => $idAdmin,
+            'id_reembolso' => (int) $idReembolso,
+            'error' => $error->getMessage(),
+        ]);
+    }
     reembolso_responder(200, ['status' => 'exito', 'mensaje' => $mensaje]);
 }
 

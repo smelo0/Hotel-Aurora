@@ -23,20 +23,15 @@ body > .skiptranslate,
 }
 
 .language-switcher {
-    position: fixed;
-    top: 1rem;
-    right: 1rem;
-    z-index: 80;
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    border: 1px solid rgba(226, 232, 240, 0.95);
+    border: 1px solid var(--ui-border, rgba(226, 232, 240, 0.95));
     font-weight: 600;
-    background-color: rgba(255, 255, 255, 0.96);
+    background-color: var(--ui-panel, rgba(255, 255, 255, 0.96));
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    color: #2c5e5e;
-    border-radius: 0.75rem;
+    color: var(--ui-primary, #2c5e5e);
     padding: 0.25rem 0.5rem;
     font-size: 0.75rem;
     box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
@@ -58,7 +53,7 @@ body > .skiptranslate,
     width: 1.1rem;
     height: 1.1rem;
     flex: 0 0 auto;
-    color: #2c5e5e;
+    color: var(--ui-primary, #2c5e5e);
     stroke: currentColor;
     stroke-width: 1.8;
     stroke-linecap: round;
@@ -70,7 +65,7 @@ body > .skiptranslate,
     min-width: 5rem;
     padding: 0.25rem 1.25rem 0.25rem 0.25rem;
     background-color: transparent;
-    color: #334155;
+    color: var(--ui-ink, #334155);
     border: none;
     outline: none;
     font-weight: 700;
@@ -79,14 +74,12 @@ body > .skiptranslate,
 }
 
 #language-select option {
-    background-color: #ffffff;
-    color: #334155;
+    background-color: var(--ui-panel, #ffffff);
+    color: var(--ui-ink, #334155);
 }
 
 @media (max-width: 640px) {
     .language-switcher {
-        top: 0.65rem;
-        right: 0.65rem;
         padding: 0.2rem 0.35rem;
     }
 

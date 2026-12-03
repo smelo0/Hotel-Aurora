@@ -1,4 +1,4 @@
-<section id="sec-logs" class="seccion-contenido hidden w-full h-full p-6">
+<section id="sec-logs" class="seccion-contenido hidden w-full admin-section-panel">
     <div class="flex justify-between items-center mb-6">
         <h2 class="text-2xl font-bold text-slate-800">Monitor de Eventos del Sistema</h2>
         <button class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-sm font-medium transition-colors" onclick="cargarLogs()">

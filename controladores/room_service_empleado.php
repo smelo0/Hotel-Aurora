@@ -17,6 +17,8 @@ require_once __DIR__ . '/../configuracion/permiso.php';
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceSchemaMigrator.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceRepository.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 use App\Logger;
 use App\RoomService\RoomServiceRepository;
@@ -99,6 +101,22 @@ try {
     }
     if (!$repo->cambiarEstado($idPedido, $estado)) {
         rse_responder(409, 'No se pudo cambiar el estado: el pedido no existe, ya estaba en ese estado o fue cancelado.');
+    }
+    $stmtReservaPedido = $conexion->prepare('SELECT cod_res_pedido FROM room_service_pedidos WHERE id_pedido = ?');
+    $stmtReservaPedido->bind_param('i', $idPedido);
+    $stmtReservaPedido->execute();
+    $stmtReservaPedido->bind_result($codReservaPedido);
+    $stmtReservaPedido->fetch();
+    $stmtReservaPedido->close();
+    if ((int) $codReservaPedido > 0) {
+        \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+            $conexion,
+            (int) $codReservaPedido,
+            'room_service',
+            'Room Service: estado del pedido actualizado a ' . $estado . '.',
+            (int) $idEmpleado > 0 ? (int) $idEmpleado : null,
+            (int) $idPedido
+        );
     }
     Logger::registrarLog('INFO', 'Estado de pedido de room service actualizado por personal', [
         'id_usuario' => $idEmpleado, 'id_pedido' => $idPedido, 'estado' => $estado,

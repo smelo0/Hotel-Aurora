@@ -65,48 +65,26 @@ async function actualizarInterfaz(habitacionesLocales = null) {
                     ? `<button type="button" data-action="gestionar-habitacion" data-room-id="${Number(h.id)}" data-room-number="${escaparHTML(h.numero)}" data-room-state="${escaparHTML(h.estado)}" class="w-full text-center bg-[#eef4f4] hover:bg-primary hover:text-white text-primary font-bold text-[10px] py-2 rounded-lg uppercase tracking-widest transition-colors">
                         Cambiar Estado
                        </button>`
-                    : `<div class="w-full text-center py-2 text-[9px] font-bold text-slate-300 uppercase tracking-widest bg-slate-50 rounded-lg">
+                    : `<div class="inline-flex w-fit border border-slate-200 px-2 py-1 text-[9px] font-bold text-slate-400 uppercase tracking-widest">
                         Solo Recepción
                        </div>`;
 
                 gridHab.insertAdjacentHTML('beforeend', `
-                    <div class="metric-card habitacion-card ${colorTarjeta} p-6 rounded-xl flex flex-col justify-between h-auto shadow-md border relative group bg-white">
-                        <div class="flex justify-between items-start mb-4">
-                            <span class="text-[28px] font-black text-primary">${escaparHTML(h.numero)}</span>
+                    <div class="habitacion-card ${colorTarjeta} p-4 rounded-xl flex flex-col justify-between h-auto shadow-sm relative">
+                        <div class="flex justify-between items-start mb-3">
+                            <span class="text-2xl font-black text-primary">${escaparHTML(h.numero)}</span>
                             <div class="flex flex-col items-end">
-                                <span class="px-2.5 py-0.5 rounded-full text-[7.5px] font-black uppercase tracking-wide ${color}">${escaparHTML(h.estado)}</span>
+                                <span class="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wide ${color}">${escaparHTML(h.estado)}</span>
                                 ${prioridadHabitacion}
                             </div>
                         </div>
                         <div>
-                            <p class="text-[8.5px] font-bold text-slate-400 uppercase tracking-wide mb-1">${escaparHTML(h.tipo)}</p>
+                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wide mb-1">${escaparHTML(h.tipo)}</p>
                             ${bloqueReserva}
                             ${botonGestion}
                         </div>
                     </div>
                 `);
-            });
-        }
-
-        // 2. Grid Huéspedes
-        const gridHue = document.getElementById('gridHuespedes');
-        if (gridHue) {
-            gridHue.innerHTML = '';
-            DATA_HOTEL.filter(h => h.estado === 'Ocupada' || h.huesped_nombre).forEach(h => {
-                const detalleHuesped = crearDetalleHuespedEmpleado(h);
-                gridHue.insertAdjacentHTML('beforeend', `
-                    <div class="bg-white p-8 rounded-xl border border-primary/10 shadow-[0_18px_42px_-28px_rgba(15,23,42,0.45)] flex items-center gap-7 group relative overflow-hidden">
-                        <div class="w-16 h-16 bg-primary/5 rounded-xl flex items-center justify-center font-black text-primary text-xl border border-primary/10">${escaparHTML(h.numero)}</div>
-                        <div class="flex-1 space-y-3">
-                            <h4 class="text-xl font-semibold text-heading leading-tight">${escaparHTML(h.huesped_nombre || 'Huésped registrado')}</h4>
-                            ${detalleHuesped}
-                            <div class="flex items-center gap-2 pt-1">
-                                <span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
-                                <span class="text-[9px] font-bold text-green-600 uppercase tracking-widest">Activo</span>
-                            </div>
-                        </div>
-                        <span class="material-symbols-outlined text-slate-100 text-7xl absolute -right-4 -bottom-4 rotate-12 group-hover:text-primary/5 transition-colors">person</span>
-                    </div>`);
             });
         }
 
@@ -236,6 +214,87 @@ function formatearFechaHotel(fecha) {
     return new Intl.DateTimeFormat('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }).format(fechaFormateada).replace('.', '');
 }
 
+function renderizarHuespedesEmpleado(huespedes) {
+    const grid = document.getElementById('gridHuespedes');
+    const contador = document.getElementById('contadorHuespedes');
+    if (!grid || !contador) return;
+
+    contador.textContent = `${huespedes.length} ${huespedes.length === 1 ? 'huésped' : 'huéspedes'}`;
+    if (huespedes.length === 0) {
+        grid.innerHTML = '<p class="empleado-guest-state">Todavía no hay huéspedes registrados como clientes.</p>';
+        return;
+    }
+
+    grid.innerHTML = huespedes.map(huesped => {
+        const reservas = Array.isArray(huesped.reservas) ? huesped.reservas : [];
+        const alojamientoActual = reservas.some(reserva => reserva.en_estancia);
+        const resumen = alojamientoActual ? 'Alojado ahora' : reservas.length ? 'Próxima estancia' : 'Sin estancia vigente/próxima';
+        const contacto = [
+            huesped.correo ? `Correo: ${huesped.correo}` : '',
+            huesped.telefono ? `Teléfono: ${huesped.telefono}` : ''
+        ].filter(Boolean);
+        const datosContacto = contacto.length
+            ? contacto.map(dato => `<p class="empleado-guest-contact">${escaparHTML(dato)}</p>`).join('')
+            : '<p class="empleado-guest-contact">Sin datos de contacto adicionales.</p>';
+        const filasReservas = reservas.map(reserva => {
+            const entrada = formatearFechaHotel(reserva.entrada);
+            const salida = formatearFechaHotel(reserva.salida);
+            const fechas = entrada && salida ? `${entrada} – ${salida}` : 'Fechas por confirmar';
+            const etiqueta = reserva.en_estancia ? 'Alojado ahora' : `Próxima · ${reserva.estado || 'Reserva'}`;
+            const habitacion = reserva.habitaciones
+                ? `${reserva.habitaciones.includes(',') ? 'Habitaciones' : 'Habitación'} ${reserva.habitaciones}`
+                : 'Habitación por asignar';
+            return `<div class="empleado-guest-stay">
+                <span class="empleado-guest-stay-badge">${escaparHTML(etiqueta)}</span>
+                <span>Reserva #${escaparHTML(reserva.id)}</span>
+                <span>${escaparHTML(habitacion)}</span>
+                <span>${escaparHTML(fechas)}</span>
+            </div>`;
+        }).join('');
+
+        return `<article class="empleado-guest-card">
+            <header class="empleado-guest-top">
+                <div>
+                    <h3>${escaparHTML(huesped.nombre || 'Huésped')}</h3>
+                </div>
+                <span class="empleado-guest-summary">${escaparHTML(resumen)}</span>
+            </header>
+            <div class="empleado-guest-contacts">${datosContacto}</div>
+            ${filasReservas || '<p class="empleado-guest-contact">Sin estancia vigente o próxima.</p>'}
+        </article>`;
+    }).join('');
+}
+
+async function cargarHuespedesEmpleado() {
+    const grid = document.getElementById('gridHuespedes');
+    const contador = document.getElementById('contadorHuespedes');
+    if (!grid || !contador) return;
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    try {
+        const respuesta = await fetch('../../controladores/obtener_huespedes_empleado.php', {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+            signal: controller.signal
+        });
+        const resultado = await respuesta.json();
+        if (!respuesta.ok || resultado.status !== 'exito' || !Array.isArray(resultado.huespedes)) {
+            throw new Error(resultado.mensaje || 'No se pudieron cargar los huéspedes.');
+        }
+        renderizarHuespedesEmpleado(resultado.huespedes);
+    } catch (error) {
+        console.error('Error al cargar los huéspedes:', error);
+        contador.textContent = 'No disponible';
+        const mensaje = error.name === 'AbortError'
+            ? 'La consulta de huéspedes tardó demasiado. Intenta actualizar la página.'
+            : 'No se pudo cargar la información de huéspedes. Intenta actualizar la página.';
+        grid.innerHTML = `<p class="empleado-guest-state empleado-guest-state--error">${mensaje}</p>`;
+    } finally {
+        window.clearTimeout(timeoutId);
+    }
+}
+
 function obtenerBadgeReservaEmpleado(estado) {
     const clases = {
         Pendiente: 'bg-amber-50 text-amber-700 border border-amber-100',
@@ -248,7 +307,7 @@ function obtenerBadgeReservaEmpleado(estado) {
 }
 
 function crearBloqueReservaHabitacion(habitacion) {
-    if (!habitacion.huesped_nombre) return '<p class="text-[13px] font-black text-heading mb-5">Disponible para reserva</p>';
+    if (!habitacion.huesped_nombre) return '<p class="text-xs font-black text-heading mb-3">Disponible para reserva</p>';
     const entrada = formatearFechaHotel(habitacion.fec_ent_res);
     const salida = formatearFechaHotel(habitacion.fec_sal_res);
     const fechas = entrada && salida ? `${entrada} - ${salida}` : '';
@@ -265,14 +324,6 @@ function crearBloqueReservaHabitacion(habitacion) {
             <span class="inline-flex w-fit px-2.5 py-1 rounded-full bg-primary/5 text-primary border border-primary/10 text-[8px] font-black uppercase tracking-widest">Preparar habitación</span>
         </div>
     </div>`;
-}
-
-function crearDetalleHuespedEmpleado(habitacion) {
-    const entrada = formatearFechaHotel(habitacion.fec_ent_res);
-    const salida = formatearFechaHotel(habitacion.fec_sal_res);
-    const fechas = entrada && salida ? `<span class="inline-flex items-center gap-1 text-slate-500"><span class="material-symbols-outlined text-[14px]">calendar_month</span>${escaparHTML(entrada)} - ${escaparHTML(salida)}</span>` : '';
-    const estado = habitacion.est_res || habitacion.estado || 'Ocupada';
-    return `<div class="space-y-2"><div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-500"><span>${escaparHTML(habitacion.tipo)}</span>${fechas}</div><span class="inline-flex w-fit px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest ${obtenerBadgeReservaEmpleado(estado)}">${escaparHTML(estado)}</span></div>`;
 }
 
 let cargaTareasEmpleadoEnCurso = false;
@@ -558,7 +609,7 @@ function enlazarEventosEmpleado() {
             const resultado = await respuesta.json();
             if (!respuesta.ok || resultado.status !== 'exito') throw new Error(resultado.mensaje || 'No se pudo actualizar la habitación.');
             cerrarModalHabitacion();
-            await actualizarInterfaz();
+            await Promise.all([actualizarInterfaz(), cargarHuespedesEmpleado()]);
             localStorage.setItem('habitaciones_actualizadas', Date.now().toString());
         } catch (error) {
             alert(error.message || 'No se pudo actualizar la habitación.');
@@ -573,12 +624,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const fecha = document.getElementById('fechaHoy');
     if (fecha) fecha.innerText = new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
     enlazarEventosEmpleado();
-    await actualizarInterfaz();
+    void actualizarInterfaz();
+    void cargarHuespedesEmpleado();
     await cargarTareasEmpleado();
     intervaloTareasEmpleado = setInterval(cargarTareasEmpleado, 10000);
 });
 
 window.addEventListener('storage', evento => {
     if (evento.key === 'tareas_actualizadas') cargarTareasEmpleado();
+    if (evento.key === 'reservas_actualizadas') cargarHuespedesEmpleado();
     if (evento.key === 'reservas_actualizadas' || evento.key === 'habitaciones_actualizadas') actualizarInterfaz();
 });

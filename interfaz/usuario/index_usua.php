@@ -55,15 +55,16 @@ $reservasUsuario = $portalRepository->fetchReservationHistory($conexion, $idUsua
     <script src=""></script>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <?php include __DIR__ . '/../../includes/interface_head.php'; ?>
 </head>
 <body class="bg-slate-50 font-sans antialiased text-slate-800">
-    <?php include __DIR__ . '/../../includes/translate.php'; ?>
-    <nav class="bg-white shadow-sm px-6 py-4 flex justify-between items-center border-b border-slate-200">
+    <nav class="bg-white shadow-sm px-4 md:px-6 py-4 flex flex-wrap justify-between items-center border-b border-slate-200">
         <div class="text-xl font-bold text-teal-700 flex items-center gap-2">
             <span class="material-symbols-outlined">hotel</span>
             Hotel Aurora
         </div>
-        <div class="flex items-center gap-4">
+        <div class="flex w-full md:w-auto flex-wrap items-center justify-between gap-3">
+            <?php include __DIR__ . '/../../includes/translate.php'; ?>
             <span class="font-medium text-slate-600">Hola, <?php echo htmlspecialchars($usuario['nombre_usuario']); ?></span>
             <a href="../../interfaz_usu.php" class="text-red-500 hover:bg-red-50 px-4 py-2 rounded-xl transition flex items-center gap-2 font-bold text-sm">
                 <span class="material-symbols-outlined text-sm">logout</span> Salir

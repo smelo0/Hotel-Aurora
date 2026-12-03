@@ -3,6 +3,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ConfirmModal } from './ConfirmModal';
 import { LayoutDashboard, CalendarRange, Wallet, RefreshCcw, MoreHorizontal, LogOut } from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
 
 export const AdminLayout: React.FC = () => {
   const { logout } = useAuth();
@@ -16,7 +17,7 @@ export const AdminLayout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FF] text-[#001D33] flex flex-col justify-between max-w-[420px] mx-auto border-x border-slate-100 shadow-sm relative">
+    <div className="min-h-screen bg-surface text-on-surface flex flex-col justify-between max-w-[420px] mx-auto border-x border-slate-100 shadow-sm relative">
       {/* Header Admin */}
       <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md px-4 py-3 border-b border-slate-100 flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -34,6 +35,7 @@ export const AdminLayout: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <ThemeToggle />
           <button
             onClick={() => setMostrarModalLogout(true)}
             title="Cerrar sesión"

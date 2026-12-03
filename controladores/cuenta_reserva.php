@@ -21,6 +21,8 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/Billing/BillingRegistrar.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceRepository.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateSchemaMigrator.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 use App\Billing\BillingRegistrar;
 use App\Logger;
@@ -32,6 +34,7 @@ exigir_permiso($conexion, 'reservas.editar');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 BillingRegistrar::asegurarEsquema($conexion);
 \App\Reserva\RoomRateSchemaMigrator::ensure($conexion);
+\App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 
 
 $puedeCobrarExperiencias = usuario_tiene_permiso($conexion, 'finanzas.ver') && usuario_tiene_permiso($conexion, 'experiencias.gestionar');
@@ -329,8 +332,23 @@ function cuenta_cobrar_alojamiento(mysqli $db, int $codRes, ?float $montoSolicit
             );
         }
 
+        $idActorReserva = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+            $db,
+            $codRes,
+            'reserva',
+            'Pago de alojamiento registrado: ' . number_format($monto, 2, '.', '') . ' COP mediante ' . $metodo . '.',
+            $idActorReserva > 0 ? $idActorReserva : null
+        );
         if (strtolower(trim($cuenta['estado'])) === 'pendiente') {
             cuenta_ejecutar($db, "UPDATE reservas SET est_res = 'Confirmada' WHERE cod_res = ?", 'i', [$codRes]);
+            \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+                $db,
+                $codRes,
+                'reserva',
+                'Reserva confirmada tras aprobar el pago de alojamiento.',
+                $idActorReserva > 0 ? $idActorReserva : null
+            );
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -404,6 +422,15 @@ function cuenta_cobrar_experiencia(mysqli $db, int $codRes, int $idAgenda, strin
             throw new RuntimeException('linea_no_cobrable');
         }
         BillingRegistrar::registrarPago($db, $codRes, $monto, $metodo, 'EXP-' . $idAgenda, 'experiencia');
+        $idActorExperiencia = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+            $db,
+            $codRes,
+            'experiencia',
+            'Experiencia cobrada: ' . (string) $experiencia['actividad'] . '.',
+            $idActorExperiencia > 0 ? $idActorExperiencia : null,
+            $idAgenda
+        );
         $db->commit();
     } catch (Throwable $e) {
         $db->rollback();
@@ -638,6 +665,14 @@ foreach ($solicitadas as $pedido) {
             $factura = cuenta_cobrar_adicional($conexion, $codRes, $id, $metodo, $cuentaInicial);
         } elseif ($tipo === 'room_service') {
             $factura = $repoRoomService->cobrar($metodo, null, $id);
+            \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                $codRes,
+                'room_service',
+                'Pedido de Room Service cobrado: ' . number_format((float) ($factura['monto'] ?? 0), 2, '.', '') . ' COP.',
+                (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0) ?: null,
+                $id
+            );
         } else {
             throw new RuntimeException('linea_no_cobrable');
         }

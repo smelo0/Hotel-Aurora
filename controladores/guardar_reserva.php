@@ -8,6 +8,8 @@ require_once '../configuracion/wompi.php';
 require_once '../configuracion/permiso.php';
 require_once __DIR__ . '/../src/Billing/BillingRegistrar.php';
 require_once __DIR__ . '/../src/Database/ReceptionGuestSchemaMigrator.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 require_once __DIR__ . '/../configuracion/capacidad_habitaciones.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateCalculator.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateSchemaMigrator.php';
@@ -25,6 +27,7 @@ if (!isset($_SESSION['user_auth'])) {
 }
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+\App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 \App\Reserva\RoomRateSchemaMigrator::ensure($conexion);
 \App\Reserva\RoomRateSchemaMigrator::ensureOffers($conexion);
 
@@ -415,6 +418,9 @@ try {
     $usuarioSesion = $_SESSION['user_auth'] ?? $_SESSION['emp_auth'] ?? [];
     $idUsuarioSesion = (int) ($usuarioSesion['id_usuario'] ?? 0);
     $rolUsuarioSesion = (int) ($usuarioSesion['rol_usuario'] ?? 0);
+    $origenReserva = !$esPersonal
+        ? 'Web'
+        : ((int) ($_SESSION['emp_auth']['rol_usuario'] ?? 0) === 7 ? 'Recepción' : 'Admin');
 
     if (isset($_SESSION['user_auth']['id_usuario']) && $rolUsuarioSesion === 6) {
         $idUsuarioFinal = $idUsuarioSesion;
@@ -713,12 +719,20 @@ try {
     $habitacionesTexto = implode(', ', $numerosHabitaciones);
 
     // 1. Insertar la Reserva
-    $sqlReserva = 'INSERT INTO reservas (fec_ent_res, fec_sal_res, est_res, not_res, id_usu_res) VALUES (?, ?, ?, ?, ?)';
+    $sqlReserva = 'INSERT INTO reservas (fec_ent_res, fec_sal_res, est_res, not_res, origen_res, id_usu_res) VALUES (?, ?, ?, ?, ?, ?)';
     $stmtReserva = $conexion->prepare($sqlReserva);
-    $stmtReserva->bind_param('ssssi', $checkinSql, $checkoutSql, $estadoInicial, $notasCompletas, $idUsuarioFinal);
+    $stmtReserva->bind_param('sssssi', $checkinSql, $checkoutSql, $estadoInicial, $notasCompletas, $origenReserva, $idUsuarioFinal);
     $stmtReserva->execute();
     $idReservaNueva = (int) $conexion->insert_id;
     $stmtReserva->close();
+    $idActorReserva = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+    \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+        $conexion,
+        $idReservaNueva,
+        'reserva',
+        'Reserva creada desde ' . $origenReserva . '.',
+        $idActorReserva > 0 ? $idActorReserva : null
+    );
 
     // 2. Insertar un detalle por cada habitación.
     $sqlDetalle = 'INSERT INTO detalle (can_noc_det, cod_res_det, cod_hab_det, precio_noche_det) VALUES (?, ?, ?, ?)';

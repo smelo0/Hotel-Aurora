@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { apiFetch } from '../api/client';
 import type { LoginResponse } from '../api/types';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { 
   Mail, 
   Lock, 
@@ -161,7 +162,10 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F9FF] text-[#001D33] flex flex-col justify-between p-4 max-w-[420px] mx-auto">
+    <div className="relative min-h-screen bg-[#F7F9FF] text-[#001D33] flex flex-col justify-between p-4 max-w-[420px] mx-auto">
+      <div className="absolute right-4 top-4 z-10">
+        <ThemeToggle />
+      </div>
       <div className="flex flex-col items-center pt-6">
         {/* Logo Aura */}
         <div className="w-16 h-16 rounded-full bg-[#ACEEEE]/30 p-2 shadow-sm flex items-center justify-center mb-3">

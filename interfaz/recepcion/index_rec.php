@@ -175,7 +175,7 @@ require_once 'componentes_rec/head.php';
         } catch (_) {}
     </script>
 
-    <script src="../admin/js_ad/admin.js?v=25"></script>
+    <script src="../admin/js_ad/admin.js?v=30"></script>
     <script src="../admin/js_ad/scroll_admin.js?v=1"></script>
     <?php if ($puedeRoomService): ?>
     <script src="../empleado/js/room_service.js?v=1"></script>

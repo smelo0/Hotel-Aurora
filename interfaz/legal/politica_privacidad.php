@@ -11,6 +11,7 @@ declare(strict_types=1);
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+    <?php include __DIR__ . '/../../includes/interface_head.php'; ?>
     <style>
         :root {
             --gold: #d7b06a;
@@ -50,14 +51,16 @@ declare(strict_types=1);
     </style>
 </head>
 <body class="min-h-screen">
-    <?php include __DIR__ . '/../../includes/translate.php'; ?>
     <header class="border-b border-white/10">
-        <div class="max-w-4xl mx-auto px-4 md:px-6 py-6 flex items-center justify-between gap-4">
+        <div class="interface-page-header max-w-4xl mx-auto px-4 md:px-6 py-6 flex items-center justify-between gap-4">
             <a href="../../interfaz_usu.php" class="flex items-center gap-3">
                 <img src="../../assets/images/logo.jpeg" alt="Hotel Aurora" class="h-10 w-auto rounded-full">
                 <span class="font-display text-lg text-white">Hotel Aurora</span>
             </a>
-            <a href="../../interfaz_usu.php" class="text-sm inline-link">&larr; Volver al sitio</a>
+            <div class="flex items-center gap-3">
+                <?php include __DIR__ . '/../../includes/translate.php'; ?>
+                <a href="../../interfaz_usu.php" class="text-sm inline-link">&larr; Volver al sitio</a>
+            </div>
         </div>
     </header>
 

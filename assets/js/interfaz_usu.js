@@ -97,7 +97,15 @@ function initializePortalNavigation() {
         experiencesCatalog.parentElement.insertBefore(experiencePlanner, experiencesCatalog);
     }
     const panels = Array.from(document.querySelectorAll('[data-portal-panel]'));
-    const views = ['habitaciones', 'experiencias', 'roomservice', 'reservas'];
+    const views = ['habitaciones', 'experiencias', 'roomservice', 'reservas', 'hotel', 'contacto'];
+    const targetByView = {
+        habitaciones: 'habitaciones',
+        experiencias: 'experiencias',
+        roomservice: 'room-service',
+        reservas: 'historial',
+        hotel: 'hotel',
+        contacto: 'contacto',
+    };
     const viewByHash = {
         inicio: 'habitaciones',
         habitaciones: 'habitaciones',
@@ -106,17 +114,16 @@ function initializePortalNavigation() {
         'historial-experiencias': 'experiencias',
         'room-service': 'roomservice',
         historial: 'reservas',
+        hotel: 'hotel',
+        contacto: 'contacto',
     };
     if (!navigationTriggers.length || !panels.length) return;
 
     function showView(view, hash, scrollTarget) {
         if (!panels.some(panel => panel.dataset.portalPanel === view)) return;
 
-        panels.forEach(panel => {
-            panel.classList.toggle('hidden', panel.dataset.portalPanel !== view);
-        });
-        document.body.classList.add('portal-view-active');
-        views.forEach(name => document.body.classList.toggle(`portal-view-${name}`, name === view));
+        document.body.classList.remove('portal-view-active');
+        views.forEach(name => document.body.classList.remove(`portal-view-${name}`));
         document.querySelectorAll('.portal-header__link').forEach(button => {
             const isActive = button.dataset.portalNavigation === view;
             button.classList.toggle('is-active', isActive);
@@ -149,17 +156,17 @@ function initializePortalNavigation() {
             event.preventDefault();
             const view = trigger.dataset.portalNavigation;
             const href = trigger.getAttribute('href') || '';
-            const scrollTarget = href.startsWith('#') ? href.slice(1) : '';
+            const scrollTarget = href.startsWith('#')
+                ? href.slice(1)
+                : targetByView[view] || '';
             const hash = scrollTarget ? href : null;
-            showView(view, hash, scrollTarget);
+            showView(view, hash || `#${scrollTarget}`, scrollTarget);
         });
     });
 
     const initialHash = window.location.hash.slice(1);
     const initialView = viewByHash[initialHash] || 'habitaciones';
-    const initialTarget = panels.some(panel => panel.id === initialHash && panel.dataset.portalPanel === initialView)
-        ? initialHash
-        : '';
+    const initialTarget = document.getElementById(initialHash) ? initialHash : '';
     showView(initialView, window.location.hash || null, initialTarget);
 }
 

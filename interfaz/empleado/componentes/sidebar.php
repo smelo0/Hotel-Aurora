@@ -8,7 +8,6 @@
     <div class="empleado-brand mb-12 px-8">
         <img src="../../assets/images/logo.jpeg" alt="Logo Hotel Aurora" class="empleado-brand-logo">
         <h1 class="text-xl font-black tracking-tighter text-primary">HOTEL AURORA</h1>
-        <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest">Administración</p>
     </div>
     
     <nav class="flex-1 flex flex-col">

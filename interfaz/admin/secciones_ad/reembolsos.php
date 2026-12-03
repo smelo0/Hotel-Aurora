@@ -41,7 +41,7 @@ $clasesReemb = [
 ?>
 <section id="sec-reembolsos" class="seccion-contenido hidden">
     <div class="space-y-8">
-        <div class="rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
+        <div class="admin-section-panel rounded-xl border border-primary/10 bg-white p-8 shadow-sm">
             <div class="mb-6">
                 <h3 class="text-2xl font-black tracking-tight text-primary">Reembolsos</h3>
                 <p class="mt-1 text-sm text-slate-500">

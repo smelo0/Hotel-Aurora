@@ -93,6 +93,72 @@ final class EmpleadoRepository
         return $habitaciones;
     }
 
+    public function fetchHuespedes(mysqli $conexion): array
+    {
+        $zonaHorariaHotel = new DateTimeZone('America/Bogota');
+        $ahora = new DateTimeImmutable('now', $zonaHorariaHotel);
+        $ahoraSql = $ahora->format('Y-m-d H:i:s');
+        $sql = "SELECT u.id_usu, u.nom_usu, u.corr_usu, u.tel_usu,
+                       r.cod_res, r.est_res, r.fec_ent_res, r.fec_sal_res,
+                       GROUP_CONCAT(DISTINCT h.num_hab ORDER BY h.num_hab ASC SEPARATOR ', ') AS habitaciones
+                FROM usuario u
+                LEFT JOIN reservas r ON r.id_usu_res = u.id_usu
+                    AND LOWER(TRIM(COALESCE(r.est_res, ''))) IN ('pendiente', 'confirmada', 'en casa')
+                    AND r.fec_sal_res > ?
+                LEFT JOIN detalle d ON d.cod_res_det = r.cod_res
+                LEFT JOIN habitacion h ON h.cod_hab = d.cod_hab_det
+                WHERE u.cod_rol_usu = 6 AND u.est_usu = 1
+                GROUP BY u.id_usu, u.nom_usu, u.corr_usu, u.tel_usu,
+                         r.cod_res, r.est_res, r.fec_ent_res, r.fec_sal_res
+                ORDER BY u.nom_usu ASC, r.fec_ent_res ASC, r.cod_res DESC";
+        $stmt = $conexion->prepare($sql);
+        if (!$stmt || !$stmt->bind_param('s', $ahoraSql) || !$stmt->execute()) {
+            if ($stmt) {
+                $stmt->close();
+            }
+            throw new RuntimeException('No se pudieron consultar los huéspedes.');
+        }
+
+        $resultado = $stmt->get_result();
+        if (!$resultado) {
+            $stmt->close();
+            throw new RuntimeException('No se pudieron consultar los huéspedes.');
+        }
+
+        $huespedes = [];
+        while ($fila = $resultado->fetch_assoc()) {
+            $id = (int) $fila['id_usu'];
+            if (!isset($huespedes[$id])) {
+                $huespedes[$id] = [
+                    'id' => $id,
+                    'nombre' => (string) $fila['nom_usu'],
+                    'correo' => (string) ($fila['corr_usu'] ?? ''),
+                    'telefono' => (string) ($fila['tel_usu'] ?? ''),
+                    'reservas' => [],
+                ];
+            }
+
+            if ($fila['cod_res'] === null) {
+                continue;
+            }
+
+            $entrada = (string) $fila['fec_ent_res'];
+            $salida = (string) $fila['fec_sal_res'];
+            $huespedes[$id]['reservas'][] = [
+                'id' => (int) $fila['cod_res'],
+                'estado' => (string) $fila['est_res'],
+                'entrada' => $entrada,
+                'salida' => $salida,
+                'habitaciones' => (string) ($fila['habitaciones'] ?? ''),
+                'en_estancia' => $entrada <= $ahoraSql && $ahoraSql < $salida,
+            ];
+        }
+
+        $resultado->free();
+        $stmt->close();
+        return array_values($huespedes);
+    }
+
     public function updateHabitacion(mysqli $conexion, int $id, string $estado, string $observacion): bool
     {
         $statement = $conexion->prepare(

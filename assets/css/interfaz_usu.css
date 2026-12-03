@@ -52,9 +52,10 @@ body {
 }
 
 .portal-header {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
+    justify-content: stretch;
     gap: 0.75rem;
 }
 
@@ -66,11 +67,44 @@ body {
 }
 
 .portal-header__navigation {
+    grid-column: 2;
+    grid-row: 1;
     min-width: 0;
     align-items: center;
     justify-content: center;
-    flex: 1;
     overflow: hidden;
+}
+
+.portal-header__account {
+    grid-column: 3;
+    grid-row: 1;
+    min-width: 0;
+    justify-content: flex-end;
+}
+
+.site-nav .portal-header__account {
+    flex-wrap: nowrap;
+    gap: 0.45rem;
+}
+
+.portal-header__account > .portal-auth-link,
+.portal-header__account > #logoutButton {
+    display: inline-flex;
+    min-height: 2.5rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.78rem;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.portal-auth-icon {
+    flex: 0 0 auto;
+    font-size: 1.15rem;
+    line-height: 1;
 }
 
 .portal-header__link {
@@ -116,39 +150,35 @@ body {
     min-width: 0;
 }
 
-body.portal-view-active footer {
-    display: none;
-}
-
-body.portal-view-active:not(.portal-view-habitaciones) #roomCart,
-body.portal-view-active:not(.portal-view-roomservice) #rsIrCarrito {
-    display: none !important;
-}
-
 .site-nav .language-switcher {
     position: static;
     z-index: auto;
-    gap: 0.1rem;
-    height: 1.75rem;
-    padding: 0.1rem 0.25rem;
+    gap: 0.3rem;
+    height: 2.5rem;
+    padding: 0.25rem 0.55rem;
     border-radius: 0.5rem;
-    font-size: 0.6rem;
+    font-size: 0.75rem;
     line-height: 1;
     box-shadow: none;
     flex: 0 0 auto;
 }
 
 .site-nav .language-switcher__icon {
-    width: 0.75rem;
-    height: 0.75rem;
+    width: 1rem;
+    height: 1rem;
 }
 
 .site-nav #language-select {
-    width: 3.65rem;
+    width: 4.1rem;
     min-width: 0;
-    height: 1.4rem;
+    height: 1.8rem;
     padding: 0.05rem 0.75rem 0.05rem 0.05rem;
     font-size: inherit;
+}
+
+.site-nav .portal-header__account .interface-theme-toggle {
+    width: 2.5rem;
+    height: 2.5rem;
 }
 
 .experience-time-list {
@@ -285,7 +315,14 @@ body.portal-view-active:not(.portal-view-roomservice) #rsIrCarrito {
     display: none;
 }
 
-#habitaciones {
+#habitaciones,
+#experiencias,
+#planner,
+#hotel,
+#room-service,
+#historial,
+#historial-experiencias,
+#contacto {
     scroll-margin-top: 8rem;
 }
 
@@ -763,39 +800,138 @@ body.portal-view-active:not(.portal-view-roomservice) #rsIrCarrito {
 
 @media (max-width: 1150px) {
     .portal-header {
-        flex-wrap: wrap;
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .portal-header > a {
+        grid-column: 1;
+        grid-row: 1;
     }
 
     .portal-header__navigation {
-        order: 3;
-        flex: 0 0 100%;
+        grid-column: 1 / -1;
+        grid-row: 2;
         justify-content: center;
         padding-top: 0.35rem;
         border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .portal-header__account {
+        grid-column: 2;
+        grid-row: 1;
+        justify-content: flex-end;
     }
 }
 
 @media (max-width: 767px) {
     .portal-header {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        align-items: center;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .portal-header > a {
+        grid-column: 1;
+        grid-row: 1;
     }
 
     .portal-header__account {
-        justify-content: flex-end;
+        grid-column: 1;
+        grid-row: 2;
+        justify-content: flex-start;
+        flex-wrap: nowrap;
         gap: 0.35rem;
     }
 
-    .portal-header__navigation {
-        grid-column: 1 / -1;
-        justify-content: flex-start;
-        overflow-x: auto;
-        scrollbar-width: none;
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        flex: 0 0 auto;
+        gap: 0.3rem;
+        padding: 0.45rem 0.55rem;
+        font-size: 0.7rem;
+        line-height: 1;
+        white-space: nowrap;
     }
 
-    .portal-header__navigation::-webkit-scrollbar {
+    .portal-header__navigation {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-column: 1;
+        grid-row: 3;
+        gap: 0.35rem;
+        overflow: visible;
+    }
+
+    .portal-header__navigation--authenticated {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .portal-header__link {
+        min-width: 0;
+        justify-content: center;
+        padding: 0.55rem 0.35rem;
+        font-size: 0.7rem;
+        line-height: 1.15;
+        text-align: center;
+        white-space: normal;
+    }
+
+    #inicio.hero-shell {
+        padding-top: 15rem;
+    }
+}
+
+@media (max-width: 420px) {
+    .portal-header__account {
+        gap: 0.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-controls {
+        gap: 0.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-theme-toggle,
+    .site-nav .portal-header__account .language-switcher {
+        height: 2.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-theme-toggle {
+        width: 2.25rem;
+    }
+
+    .site-nav .portal-header__account #language-select {
+        width: 3.5rem;
+    }
+
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        gap: 0.25rem;
+        padding: 0.4rem 0.45rem;
+        font-size: 0.68rem;
+    }
+}
+
+@media (max-width: 360px) {
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        width: 2.25rem;
+        height: 2.25rem;
+        padding: 0;
+    }
+
+    .portal-header__account > .portal-auth-link > span:not(.portal-auth-icon),
+    .portal-header__account > #logoutButton > span:not(.portal-auth-icon) {
         display: none;
+    }
+
+    .site-nav .portal-header__account #language-select {
+        width: 3.75rem;
+    }
+}
+
+@media (min-width: 768px) {
+    .rooms-carousel > [data-room-card] {
+        flex: 0 0 380px;
+        width: 380px;
+        min-width: 0;
     }
 }
 .inactivity-modal-overlay {

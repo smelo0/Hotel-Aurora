@@ -23,32 +23,49 @@ $escaparDashboard = static fn($valor): string => htmlspecialchars((string) $valo
         </button>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-        
-        <div class="admin-card bg-white p-6 rounded-xl border-t-4 border-t-primary">
-            <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Ocupación</p>
-            <h3 id="dash-ocupacion" class="text-4xl font-black text-heading"><?php echo $resumenAdmin['ocupacion']; ?>%</h3>
+    <div class="mb-8 grid grid-cols-1 gap-5 sm:grid-cols-2 2xl:grid-cols-4">
+        <article class="admin-card rounded-2xl bg-white p-6">
+            <div class="flex items-center justify-between gap-3">
+                <p class="text-[10px] font-black uppercase tracking-widest text-slate-400">Ocupación</p>
+                <span class="admin-stat-icon material-symbols-outlined" aria-hidden="true">hotel</span>
+            </div>
+            <h3 id="dash-ocupacion" class="mt-3 text-4xl font-black text-heading"><?php echo $resumenAdmin['ocupacion']; ?>%</h3>
             <p id="dash-ocupacion-detalle" class="mt-1 text-xs font-bold text-slate-400"><?php echo (int) $resumenAdmin['habitaciones_ocupadas']; ?> de <?php echo (int) $resumenAdmin['total_habitaciones']; ?> habitaciones ocupadas</p>
-        </div>
-        
-        <div class="admin-card bg-white p-6 rounded-xl">
-            <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Llegadas Hoy</p>
-            <h3 id="dash-llegadas" class="text-4xl font-black text-heading"><?php echo $resumenAdmin['check_ins_hoy']; ?></h3>
-        </div>
-        
-        <div class="admin-card bg-white p-6 rounded-xl">
-            <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Pagos de Reservas Hoy</p>
-            <h3 id="dash-ingresos" class="text-4xl font-black text-heading">$<?php echo number_format($resumenAdmin['ingresos_hoy'], 0, ',', '.'); ?></h3>
-        </div>
-        
-        <div onclick="mostrarVista('sec-tareas')" class="admin-card bg-white p-6 rounded-xl cursor-pointer hover:ring-2 hover:ring-amber-400 transition-all">
-            <p class="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Tareas Pendientes</p>
-            <h3 id="contador-tareas" class="text-4xl font-black text-heading text-amber-500">0</h3>
-        </div>
+            <div class="admin-stat-progress mt-4" role="meter" aria-label="Ocupación de habitaciones" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo max(0, min(100, (float) $resumenAdmin['ocupacion'])); ?>">
+                <span id="dash-ocupacion-bar" style="width: <?php echo max(0, min(100, (float) $resumenAdmin['ocupacion'])); ?>%"></span>
+            </div>
+        </article>
+
+        <article class="admin-card rounded-2xl bg-white p-6">
+            <div class="flex items-center justify-between gap-3">
+                <p class="text-[10px] font-black uppercase tracking-widest text-slate-400">Llegadas hoy</p>
+                <span class="admin-stat-icon material-symbols-outlined" aria-hidden="true">event_available</span>
+            </div>
+            <h3 id="dash-llegadas" class="mt-3 text-4xl font-black text-heading"><?php echo $resumenAdmin['check_ins_hoy']; ?></h3>
+            <p class="mt-1 text-xs font-bold text-slate-400">Check-ins programados para hoy</p>
+        </article>
+
+        <article class="admin-card rounded-2xl bg-white p-6">
+            <div class="flex items-center justify-between gap-3">
+                <p class="text-[10px] font-black uppercase tracking-widest text-slate-400">Ingresos de hoy</p>
+                <span class="admin-stat-icon material-symbols-outlined" aria-hidden="true">payments</span>
+            </div>
+            <h3 id="dash-ingresos" class="mt-3 text-3xl font-black text-heading">$<?php echo number_format($resumenAdmin['ingresos_hoy'], 0, ',', '.'); ?></h3>
+            <p class="mt-1 text-xs font-bold text-slate-400">Pagos de reservas registrados</p>
+        </article>
+
+        <button type="button" onclick="mostrarVista('sec-tareas')" class="admin-card w-full cursor-pointer rounded-2xl bg-white p-6 text-left transition-all hover:ring-2 hover:ring-amber-400">
+            <div class="flex items-center justify-between gap-3">
+                <p class="text-[10px] font-black uppercase tracking-widest text-slate-400">Tareas pendientes</p>
+                <span class="admin-stat-icon admin-stat-icon--amber material-symbols-outlined" aria-hidden="true">task_alt</span>
+            </div>
+            <h3 id="contador-tareas" class="mt-3 text-4xl font-black text-heading text-amber-500">0</h3>
+            <p class="mt-1 text-xs font-bold text-slate-400">Ver tareas que requieren atención</p>
+        </button>
     </div>
 
-    <div class="rounded-xl border border-primary/10 bg-white p-8">
-        <h3 class="text-xl font-black text-primary uppercase tracking-tighter">Actividad reciente del sistema</h3>
+    <div class="admin-section-panel rounded-2xl border border-primary/10 bg-white p-6 sm:p-8">
+        <h3 class="text-xl font-black tracking-tight text-primary">Actividad reciente del sistema</h3>
         <div id="dash-eventos" class="mt-5 space-y-3">
             <?php if ($eventosRecientesAdmin === []): ?>
                 <p class="text-sm text-slate-500">Todavía no hay eventos recientes registrados.</p>
@@ -241,6 +258,13 @@ $escaparDashboard = static fn($valor): string => htmlspecialchars((string) $valo
                 const resumen = datos.resumen;
                 dashboardEscribir('dash-ocupacion', `${resumen.ocupacion}%`);
                 dashboardEscribir('dash-ocupacion-detalle', `${resumen.habitaciones_ocupadas} de ${resumen.total_habitaciones} habitaciones ocupadas`);
+                const barraOcupacion = document.getElementById('dash-ocupacion-bar');
+                const porcentajeOcupacion = Number(resumen.ocupacion);
+                if (barraOcupacion && Number.isFinite(porcentajeOcupacion)) {
+                    const porcentajeSeguro = Math.max(0, Math.min(100, porcentajeOcupacion));
+                    barraOcupacion.style.width = `${porcentajeSeguro}%`;
+                    barraOcupacion.parentElement.setAttribute('aria-valuenow', String(porcentajeSeguro));
+                }
                 dashboardEscribir('dash-llegadas', String(resumen.check_ins_hoy));
                 dashboardEscribir('dash-ingresos', `$${resumen.ingresos_hoy}`);
                 if (eventosCambiaron) dashboardPintarEventos(datos.eventos);

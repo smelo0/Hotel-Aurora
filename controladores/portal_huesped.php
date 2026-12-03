@@ -4,6 +4,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/../includes/sesion_seguridad.php';
 require_once __DIR__ . '/../configuracion/conexion.php';
 require_once __DIR__ . '/../src/Usuario/PortalRepository.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 header('Content-Type: application/json; charset=utf-8');
@@ -28,13 +30,17 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
         jsonResponse(401, ['status' => 'error', 'mensaje' => 'Inicia sesión con tu cuenta de huésped para cancelar una reserva.']);
     }
     exigir_csrf();
+    \App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 
     $idReserva = filter_var($_POST['id_reserva'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if (!$idReserva) {
         jsonResponse(422, ['status' => 'error', 'mensaje' => 'La reserva que quieres cancelar no es válida.']);
     }
 
+    $transaccionIniciada = false;
     try {
+        $conexion->begin_transaction();
+        $transaccionIniciada = true;
         $statement = $conexion->prepare(
             "UPDATE reservas AS r
              SET est_res = 'Cancelada'
@@ -59,7 +65,27 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
         $statement->execute();
         $cancelada = $statement->affected_rows === 1;
         $statement->close();
+        if ($cancelada) {
+            \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+                $conexion,
+                (int) $idReserva,
+                'reserva',
+                'Reserva cancelada desde el portal del huésped.',
+                $idUsuario
+            );
+            $conexion->commit();
+            $transaccionIniciada = false;
+        } else {
+            $conexion->rollback();
+            $transaccionIniciada = false;
+        }
     } catch (Throwable $error) {
+        if ($transaccionIniciada) {
+            try {
+                $conexion->rollback();
+            } catch (Throwable $rollbackError) {
+            }
+        }
         error_log('Error al cancelar una reserva desde el portal del huésped: ' . $error->getMessage());
         jsonResponse(500, ['status' => 'error', 'mensaje' => 'No fue posible cancelar la reserva. Intenta de nuevo.']);
     }
@@ -235,6 +261,7 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'agendar_actividad') 
 
         $actividad = (string) $experiencia['nombre'];
         $transaccionIniciada = false;
+        \App\Database\AdminReservationHistoryMigrator::ensure($conexion);
         $conexion->begin_transaction();
         $transaccionIniciada = true;
         $reservaBloqueada = $portalRepository->findReservationForExperience(
@@ -287,6 +314,14 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'agendar_actividad') 
             $transaccionIniciada = false;
             jsonResponse(403, ['status' => 'error', 'mensaje' => 'No se pudo programar: la fecha debe estar dentro de una reserva vigente a tu nombre.']);
         }
+        \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+            $conexion,
+            (int) $reservationId,
+            'experiencia',
+            'Experiencia programada por el huésped: ' . $actividad . '.',
+            $idUsuario,
+            (int) $conexion->insert_id
+        );
         $conexion->commit();
         $transaccionIniciada = false;
 

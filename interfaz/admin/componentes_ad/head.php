@@ -4,6 +4,17 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>HOTEL AURORA - Admin Pro</title>
+    <script>
+        try {
+            const temaGuardado = localStorage.getItem('hotel_interface_theme') || localStorage.getItem('hotel_admin_theme');
+            const temaOscuro = temaGuardado === 'dark'
+                || (temaGuardado !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.classList.toggle('dark', temaOscuro);
+            document.documentElement.classList.toggle('light', !temaOscuro);
+        } catch (error) {
+            console.warn('No se pudo cargar la preferencia visual del administrador.', error);
+        }
+    </script>
     
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Manrope:wght@200;300;400;500;600;700&display=swap" rel="stylesheet"/>
@@ -56,5 +67,6 @@
     };
 </script>
    
-    <link rel="stylesheet" href="CSS/estilos_ad.css?v=2">
+    <link rel="stylesheet" href="CSS/estilos_ad.css?v=6">
+    <?php include __DIR__ . '/../../../includes/interface_head.php'; ?>
 </head>

@@ -5,7 +5,7 @@ require_once '../../configuracion/permiso.php';
 if (!usuario_tiene_permiso($conexion, 'roles.ver')) { return; }
 ?>
 <section id="sec-roles" class="seccion-contenido hidden fade-in">
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
         <div class="mb-8">
             <h3 class="text-2xl font-black text-primary tracking-tight">Gestión de Roles y Permisos</h3>
             <p class="text-xs text-slate-400 mt-1">Administra los permisos de cada perfil del hotel.</p>

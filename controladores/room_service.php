@@ -22,6 +22,8 @@ require_once __DIR__ . '/../configuracion/conexion.php';
 require_once __DIR__ . '/../configuracion/permiso.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceSchemaMigrator.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceRepository.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 use App\Logger;
 use App\RoomService\RoomServiceRepository;
@@ -339,6 +341,22 @@ try {
             if (!$repo->cambiarEstado($id, $estado)) {
                 rs_responder(409, 'No se pudo cambiar el estado: el pedido no existe o ya fue cancelado.');
             }
+            $stmtReservaPedido = $conexion->prepare('SELECT cod_res_pedido FROM room_service_pedidos WHERE id_pedido = ?');
+            $stmtReservaPedido->bind_param('i', $id);
+            $stmtReservaPedido->execute();
+            $stmtReservaPedido->bind_result($codReservaPedido);
+            $stmtReservaPedido->fetch();
+            $stmtReservaPedido->close();
+            if ((int) $codReservaPedido > 0) {
+                \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                    $conexion,
+                    (int) $codReservaPedido,
+                    'room_service',
+                    'Room Service: estado del pedido actualizado a ' . $estado . '.',
+                    (int) $idStaff > 0 ? (int) $idStaff : null,
+                    (int) $id
+                );
+            }
             Logger::registrarLog('INFO', 'Estado de pedido de room service actualizado', [
                 'id_usuario' => $idStaff, 'id_pedido' => $id, 'estado' => $estado,
             ]);
@@ -357,6 +375,22 @@ try {
                 'pagado' => [409, 'El pedido ya fue cobrado y no se puede cancelar desde aquí.'],
             ];
             if ($resultado === 'ok') {
+                $stmtReservaPedido = $conexion->prepare('SELECT cod_res_pedido FROM room_service_pedidos WHERE id_pedido = ?');
+                $stmtReservaPedido->bind_param('i', $id);
+                $stmtReservaPedido->execute();
+                $stmtReservaPedido->bind_result($codReservaPedido);
+                $stmtReservaPedido->fetch();
+                $stmtReservaPedido->close();
+                if ((int) $codReservaPedido > 0) {
+                    \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                        $conexion,
+                        (int) $codReservaPedido,
+                        'room_service',
+                        'Pedido de Room Service cancelado por administración.',
+                        (int) $idStaff > 0 ? (int) $idStaff : null,
+                        (int) $id
+                    );
+                }
                 Logger::registrarLog('INFO', 'Pedido de room service cancelado por administración', [
                     'id_usuario' => $idStaff, 'id_pedido' => $id,
                 ]);

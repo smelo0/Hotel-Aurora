@@ -17,6 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
     inicializarCobroExperienciasReserva();
     inicializarCobroRoomServiceReserva();
     inicializarModalExperienciasAdmin();
+    inicializarHistorialReservasAdmin();
 
     // Restaurar la ultima seccion visitada (o la indicada por URL) tras recargar.
     const seccionParam = new URLSearchParams(window.location.search).get('admin_seccion');
@@ -31,9 +32,10 @@ function inicializarSidebarAdmin() {
     const sidebar = document.getElementById('adminSidebar');
     if (!sidebar) return;
     const guardado = localStorage.getItem('hotel_admin_sidebar_collapsed');
-    const colapsado = guardado === null
+    const anchoMovil = window.matchMedia('(max-width: 640px)').matches;
+    const colapsado = anchoMovil || (guardado === null
         ? window.matchMedia('(max-width: 900px)').matches
-        : guardado === '1';
+        : guardado === '1');
     aplicarEstadoSidebarAdmin(colapsado);
 }
 
@@ -127,18 +129,21 @@ function inicializarTogglesAdmin() {
 // NAVEGACION Y UTILIDADES
 // =======================================================
 function navegar(sec, btn) {
-    const permisoSeccion = {
+    const permisosPorSeccion = {
         dashboard: 'dashboard.ver',
         reservas: 'reservas.ver',
+        historial_reservas: 'reservas.ver',
         experiencias: 'experiencias.ver',
         roomservice: 'roomservice.ver',
         habitaciones: 'habitaciones.ver',
         roles: 'roles.ver',
         operaciones: 'operaciones.ver',
         finanzas: 'finanzas.ver',
+        facturas: 'finanzas.ver',
         reembolsos: 'reembolsos.ver',
         logs: 'logs.ver'
-    }[sec];
+    };
+    const permisoSeccion = (btn && btn.dataset.permiso) || permisosPorSeccion[sec];
     if (permisoSeccion && typeof PERMISOS_USUARIO !== 'undefined' && !PERMISOS_USUARIO.includes(permisoSeccion)) return;
     document.querySelectorAll('.seccion-contenido').forEach(s => s.classList.add('hidden'));
     const seccion = document.getElementById('sec-' + sec);
@@ -167,6 +172,154 @@ function filtrarReservas() {
 
     const noResultados = document.getElementById('noResultados');
     if (noResultados) noResultados.style.display = resultados ? 'none' : 'block';
+}
+
+function inicializarHistorialReservasAdmin() {
+    const modal = document.getElementById('modalDetalleHistorialReserva');
+    const contenido = document.getElementById('contenidoDetalleHistorialReserva');
+    if (!modal || !contenido) return;
+
+    document.addEventListener('click', event => {
+        const botonDetalle = event.target.closest('[data-detalle-historial-reserva]');
+        if (botonDetalle) {
+            abrirDetalleHistorialReserva(botonDetalle.dataset.detalleHistorialReserva);
+            return;
+        }
+        if (event.target.closest('[data-cerrar-historial-reserva]') || event.target === modal) {
+            cerrarDetalleHistorialReserva();
+        }
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !modal.classList.contains('hidden')) {
+            cerrarDetalleHistorialReserva();
+        }
+    });
+}
+
+function cerrarDetalleHistorialReserva() {
+    const modal = document.getElementById('modalDetalleHistorialReserva');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function abrirDetalleHistorialReserva(idReserva) {
+    const modal = document.getElementById('modalDetalleHistorialReserva');
+    const contenido = document.getElementById('contenidoDetalleHistorialReserva');
+    const titulo = document.getElementById('tituloDetalleHistorialReserva');
+    if (!modal || !contenido || !titulo) return;
+
+    modal.classList.remove('hidden');
+    contenido.innerHTML = '<p class="text-sm text-slate-500">Cargando detalle de la reserva…</p>';
+    try {
+        const respuesta = await fetch(`../../controladores/admin_historial_reserva_detalle.php?id=${encodeURIComponent(idReserva)}`, {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        const datos = await respuesta.json();
+        if (!respuesta.ok || datos.status !== 'exito' || !datos.reserva) {
+            throw new Error(datos.mensaje || 'No se pudo cargar el detalle de la reserva.');
+        }
+        pintarDetalleHistorialReserva(datos.reserva);
+    } catch (error) {
+        contenido.innerHTML = `<p role="alert" class="border border-rose-200 bg-rose-50 p-4 text-sm font-bold text-rose-700">${escaparHtmlHistorial(error.message)}</p>`;
+    }
+}
+
+function escaparHtmlHistorial(value) {
+    return String(value ?? '').replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+}
+
+function pintarDetalleHistorialReserva(reserva) {
+    const contenido = document.getElementById('contenidoDetalleHistorialReserva');
+    const titulo = document.getElementById('tituloDetalleHistorialReserva');
+    if (!contenido || !titulo) return;
+    const esc = escaparHtmlHistorial;
+    const cop = value => '$' + Number(value || 0).toLocaleString('es-CO', { maximumFractionDigits: 0 });
+    const fecha = value => {
+        if (!value) return 'No registrado';
+        const parsed = new Date(String(value).replace(' ', 'T'));
+        return Number.isNaN(parsed.getTime()) ? esc(value) : parsed.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
+    };
+    const habitaciones = String(reserva.habitaciones || '').split('||').filter(Boolean).map(esc).join(', ') || 'No asignada';
+    const detalleEventos = (reserva.historial || []).map(evento => `
+        <li class="border-l-2 border-primary/30 pl-4">
+            <p class="text-sm font-bold text-slate-700">${esc(evento.descripcion)}</p>
+            <p class="mt-1 text-xs text-slate-500">${fecha(evento.creado_en)} · Actor: ${esc(evento.actor || (evento.tipo_evento === 'sistema' ? 'Sistema' : 'No registrado'))}</p>
+        </li>`).join('');
+    const pagos = (reserva.pagos || []).map(pago => `
+        <tr class="border-t border-slate-100">
+            <td class="px-3 py-2">${fecha(pago.fecha_pago)}</td><td class="px-3 py-2">${esc(pago.concepto || 'alojamiento')}</td>
+            <td class="px-3 py-2">${esc(pago.metodo_pago)}</td><td class="px-3 py-2">${esc(pago.estado_pago)}</td>
+            <td class="px-3 py-2 text-right font-bold">${cop(pago.monto)}</td>
+        </tr>`).join('') || '<tr><td colspan="5" class="px-3 py-4 text-slate-500">No hay pagos registrados.</td></tr>';
+    const facturas = (reserva.facturas || []).map(factura => `
+        <li class="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2 text-sm">
+            <span><b>${esc(factura.folio || `Factura #${factura.cod_fac}`)}</b> · ${esc(factura.tipo_fac)} · ${esc(factura.est_fac)}</span>
+            <span>${cop(factura.tot_fac)} · ${fecha(factura.fech_fac)}</span>
+        </li>`).join('') || '<li class="py-2 text-sm text-slate-500">No hay facturas asociadas.</li>';
+    const reembolsos = (reserva.reembolsos || []).map(reembolso => `
+        <li class="border-t border-slate-100 py-2 text-sm">
+            <p><b>${esc(reembolso.estado)}</b> · ${cop(reembolso.monto_reembolso)} · ${fecha(reembolso.creado_en)}</p>
+            <p class="text-xs text-slate-500">Gestionó: ${esc(reembolso.gestionado_por || 'No registrado')}${reembolso.motivo ? ' · ' + esc(reembolso.motivo) : ''}</p>
+        </li>`).join('') || '<li class="py-2 text-sm text-slate-500">No hay reembolsos asociados.</li>';
+    const pedidosRoomService = (reserva.room_service || []).map(pedido => `
+        <article class="border-t border-slate-100 py-3 text-sm">
+            <p class="font-bold text-slate-700">Pedido #${esc(pedido.id_pedido)} · ${esc(pedido.estado)} · ${esc(pedido.estado_pago)}</p>
+            <p class="text-slate-600">${esc(pedido.items || 'Sin detalle de artículos')} · ${cop(pedido.total)}</p>
+            <p class="text-xs text-slate-500">${fecha(pedido.creado_en)} · Última acción por: ${esc(pedido.gestionado_por || 'No registrado')}</p>
+        </article>`).join('') || '<p class="py-2 text-sm text-slate-500">No hay pedidos de Room Service asociados.</p>';
+    const experiencias = (reserva.experiencias || []).map(experiencia => `
+        <article class="border-t border-slate-100 py-3 text-sm">
+            <p class="font-bold text-slate-700">${esc(experiencia.actividad)}${experiencia.opcion_actividad ? ' · ' + esc(experiencia.opcion_actividad) : ''}</p>
+            <p class="text-slate-600">${esc(experiencia.estado_agenda)} · Pago: ${esc(experiencia.estado_pago_experiencia)} · ${cop(experiencia.monto_experiencia)}</p>
+            <p class="text-xs text-slate-500">${esc(experiencia.fecha_agenda)} ${esc(experiencia.hora_agenda)} · Última acción por: ${esc(experiencia.gestionado_por || 'No registrado')}</p>
+        </article>`).join('') || '<p class="py-2 text-sm text-slate-500">No hay experiencias asociadas.</p>';
+    const pagosLink = (reserva.facturas || []).length ? '<a href="index_ad.php?admin_seccion=facturas" class="inline-flex border border-primary px-3 py-2 text-xs font-bold text-primary">Abrir Facturas</a>' : '';
+    const reembolsosLink = (reserva.reembolsos || []).length ? '<a href="index_ad.php?admin_seccion=reembolsos" class="inline-flex border border-primary px-3 py-2 text-xs font-bold text-primary">Abrir Reembolsos</a>' : '';
+
+    titulo.textContent = `${reserva.codigo} · ${reserva.nom_usu}`;
+    contenido.innerHTML = `
+        <div class="grid gap-5 lg:grid-cols-2">
+            <section class="border border-slate-200 p-4">
+                <h4 class="mb-3 text-xs font-black uppercase tracking-wider text-primary">Huésped y estancia</h4>
+                <p class="font-bold text-slate-800">${esc(reserva.nom_usu)}</p>
+                <p class="text-sm text-slate-600">${esc([reserva.tipo_doc_usu, reserva.doc_usu].filter(Boolean).join(' ') || 'Documento no registrado')}</p>
+                <p class="text-sm text-slate-600">${esc(reserva.corr_usu || 'Correo no registrado')} · ${esc(reserva.tel_usu || 'Teléfono no registrado')}</p>
+                <p class="mt-3 text-sm"><b>Origen:</b> ${esc(reserva.origen)} · <b>Estado:</b> ${esc(reserva.estado_final)}</p>
+                <p class="mt-2 text-sm"><b>Habitaciones:</b> ${habitaciones}</p>
+                <p class="mt-2 text-sm"><b>Programado:</b> ${fecha(reserva.fec_ent_res)} → ${fecha(reserva.fec_sal_res)}</p>
+                <p class="text-sm"><b>Real:</b> ${fecha(reserva.fec_ent_real)} → ${fecha(reserva.fec_sal_real)}</p>
+                <p class="mt-2 text-sm"><b>Creada:</b> ${fecha(reserva.fec_res)}</p>
+                ${reserva.not_res ? `<p class="mt-3 whitespace-pre-wrap border-t border-slate-100 pt-3 text-xs text-slate-500">${esc(reserva.not_res)}</p>` : ''}
+            </section>
+            <section class="border border-slate-200 p-4">
+                <h4 class="mb-3 text-xs font-black uppercase tracking-wider text-primary">Cuenta de alojamiento</h4>
+                <p class="text-sm"><b>Total:</b> ${cop(reserva.total_reserva)} · <b>Pagado:</b> ${cop(reserva.pagado)}</p>
+                <div class="mt-3 flex flex-wrap gap-2">${pagosLink}${reembolsosLink}</div>
+                <h5 class="mt-5 text-xs font-black uppercase tracking-wider text-slate-500">Movimientos de pago</h5>
+                <div class="mt-2 overflow-x-auto"><table class="w-full min-w-[560px] text-left text-xs">
+                    <thead class="bg-slate-50 text-slate-500"><tr><th class="px-3 py-2">Fecha</th><th class="px-3 py-2">Concepto</th><th class="px-3 py-2">Método</th><th class="px-3 py-2">Estado</th><th class="px-3 py-2 text-right">Monto</th></tr></thead>
+                    <tbody>${pagos}</tbody>
+                </table></div>
+            </section>
+            <section class="border border-slate-200 p-4">
+                <h4 class="mb-2 text-xs font-black uppercase tracking-wider text-primary">Room Service</h4>${pedidosRoomService}
+            </section>
+            <section class="border border-slate-200 p-4">
+                <h4 class="mb-2 text-xs font-black uppercase tracking-wider text-primary">Experiencias</h4>${experiencias}
+            </section>
+            <section class="border border-slate-200 p-4 lg:col-span-2">
+                <h4 class="mb-2 text-xs font-black uppercase tracking-wider text-primary">Facturas asociadas</h4><ul>${facturas}</ul>
+            </section>
+            <section class="border border-slate-200 p-4 lg:col-span-2">
+                <h4 class="mb-2 text-xs font-black uppercase tracking-wider text-primary">Reembolsos asociados</h4><ul>${reembolsos}</ul>
+            </section>
+            <section class="border border-slate-200 p-4 lg:col-span-2">
+                <h4 class="mb-3 text-xs font-black uppercase tracking-wider text-primary">Historial de cambios y responsables</h4>
+                <ol class="space-y-3">${detalleEventos || '<li class="text-sm text-slate-500">No hay movimientos anteriores registrados.</li>'}</ol>
+            </section>
+        </div>`;
 }
 
 // =======================================================

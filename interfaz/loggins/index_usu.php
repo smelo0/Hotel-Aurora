@@ -21,8 +21,9 @@ $googleClientId = trim((string) (getenv('GOOGLE_CLIENT_ID') ?: ($_ENV['GOOGLE_CL
         <script src="https://accounts.google.com/gsi/client" async defer></script>
     <?php endif; ?>
     <link rel="stylesheet" href="../../assets/css/index_usu.css?v=4">
+    <?php include __DIR__ . '/../../includes/interface_head.php'; ?>
 </head>
-<body>
+<body class="login-page">
     <?php
     $error = isset($_GET['error']) ? (string) $_GET['error'] : '';
     $vista = isset($_GET['vista']) ? (string) $_GET['vista'] : 'login';
