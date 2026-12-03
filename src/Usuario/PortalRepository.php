@@ -3,11 +3,14 @@ declare(strict_types=1);
 
 namespace App\Usuario;
 
+use App\Cancelacion\PoliticaCancelacion;
 use App\Reserva\RoomRateCalculator;
 use mysqli;
 use RuntimeException;
 
 require_once __DIR__ . '/../../configuracion/capacidad_habitaciones.php';
+require_once __DIR__ . '/../Reserva/RoomRateCalculator.php';
+require_once __DIR__ . '/../Reserva/RoomRateSchemaMigrator.php';
 
 final class PortalRepository
 {
@@ -49,6 +52,46 @@ final class PortalRepository
         $statement->close();
 
         return $found ? (int) $foundReservationId : null;
+    }
+
+    public function countScheduledExperienceParticipants(
+        mysqli $connection,
+        int $reservationId,
+        string $date,
+        string $time
+    ): int {
+        $statement = $connection->prepare(
+            "SELECT opcion_actividad, selecciones_personas_json
+             FROM agenda_actividad
+             WHERE cod_res_agenda = ?
+               AND fecha_agenda = ?
+               AND hora_agenda = ?
+               AND LOWER(TRIM(COALESCE(estado_agenda, 'Pendiente'))) <> 'cancelada'
+             FOR UPDATE"
+        );
+        if (!$statement) {
+            throw new RuntimeException('No se pudieron validar los cupos de la experiencia.');
+        }
+        $statement->bind_param('iss', $reservationId, $date, $time);
+        $statement->execute();
+        $result = $statement->get_result();
+        if (!$result instanceof \mysqli_result) {
+            $statement->close();
+            throw new RuntimeException('No se pudieron validar los cupos de la experiencia.');
+        }
+
+        $participants = 0;
+        while ($row = $result->fetch_assoc()) {
+            $selections = json_decode((string) ($row['selecciones_personas_json'] ?? ''), true);
+            if (is_array($selections) && array_is_list($selections)) {
+                $participants += count($selections);
+            } elseif (preg_match('/^\s*(\d+)\s+personas?\s*$/iu', (string) ($row['opcion_actividad'] ?? ''), $matches)) {
+                $participants += (int) $matches[1];
+            }
+        }
+        $statement->close();
+
+        return $participants;
     }
 
     public function fetchExperienceForActivity(mysqli $connection, int $experienceId): ?array
@@ -157,8 +200,10 @@ final class PortalRepository
 
     public function fetchRoomCatalog(mysqli $connection): array
     {
+        \App\Reserva\RoomRateSchemaMigrator::ensureOffers($connection);
         $statement = $connection->prepare(
-            "SELECT h.cod_hab, h.num_hab, h.tipo_hab, h.pre_hab, h.precio_hab, h.est_hab, h.des_hab, h.img_hab, h.car_hab
+            "SELECT h.cod_hab, h.num_hab, h.tipo_hab, h.pre_hab, h.precio_hab, h.est_hab, h.des_hab, h.img_hab, h.car_hab,
+                    h.oferta_precio, h.oferta_inicio, h.oferta_fin
              FROM habitacion h
              WHERE LOWER(TRIM(COALESCE(h.est_hab, ''))) NOT IN ('mantenimiento', 'sucia')
              ORDER BY h.num_hab ASC"
@@ -168,7 +213,7 @@ final class PortalRepository
         }
 
         $statement->execute();
-        $statement->bind_result($roomId, $roomNumber, $roomType, $primaryPrice, $secondaryPrice, $status, $description, $image, $amenitiesJson);
+        $statement->bind_result($roomId, $roomNumber, $roomType, $primaryPrice, $secondaryPrice, $status, $description, $image, $amenitiesJson, $offerPrice, $offerStart, $offerEnd);
 
         $rooms = [];
         while ($statement->fetch()) {
@@ -178,8 +223,13 @@ final class PortalRepository
                 : [];
 
             $configuredPrice = (float) ($primaryPrice ?: $secondaryPrice ?: 0);
-            $isSingleRoom = preg_match('/sencilla|simple|individual/i', (string) $roomType) === 1;
-            $finalPrice = RoomRateCalculator::standardNightlyRate((string) $roomType, $configuredPrice);
+            $regularPrice = RoomRateCalculator::standardNightlyRate((string) $roomType, $configuredPrice);
+            $activeOffer = RoomRateCalculator::activeOfferPrice(
+                $offerPrice !== null ? (float) $offerPrice : null,
+                $offerStart !== null ? (string) $offerStart : null,
+                $offerEnd !== null ? (string) $offerEnd : null
+            );
+            $finalPrice = $activeOffer ?? $regularPrice;
 
             $rooms[] = [
                 'img_hab' => $image !== null && trim((string) $image) !== '' ? (string) $image : null,
@@ -193,7 +243,8 @@ final class PortalRepository
                 'pre_hab'  => $finalPrice,
                 'precio_hab' => $finalPrice,
                 'precio'   => $finalPrice,
-                'precio_una_persona' => $isSingleRoom && $configuredPrice === 50000.0 ? 50000.0 : null,
+                'precio_original' => $activeOffer !== null ? $regularPrice : null,
+                'oferta_hasta' => $activeOffer !== null && $offerEnd !== null && $offerEnd !== '' ? (string) $offerEnd : null,
                 'est_hab'  => (string) ($status ?: 'Disponible'),
                 'obs_hab'  => $description !== null && trim((string) $description) !== ''
                     ? (string) $description
@@ -260,8 +311,7 @@ final class PortalRepository
         mysqli $connection,
         string $checkin,
         string $checkout,
-        int $adults,
-        int $children
+        int $persons
     ): array {
         $statement = $connection->prepare(
             "SELECT h.cod_hab, h.tipo_hab
@@ -293,11 +343,7 @@ final class PortalRepository
             $availableIds[] = $roomId;
 
             $capacity = capacidad_habitacion((string) $roomType);
-            if (
-                $adults <= $capacity['adultos']
-                && $children <= $capacity['ninos']
-                && $adults + $children <= $capacity['personas']
-            ) {
+            if ($persons <= $capacity['personas']) {
                 $matchingIds[] = $roomId;
             }
         }
@@ -401,7 +447,10 @@ final class PortalRepository
                 if (!isset($stays[$id])) {
                     $notes = (string) ($row['not_res'] ?? '');
                     $guestCount = null;
-                    if (preg_match('/Adultos:\s*(\d+)\s*\|\s*Ni(?:ñ|n)os:\s*(\d+)/iu', $notes, $matches)) {
+                    if (preg_match('/^Personas:\s*(\d+)/iu', $notes, $matches)) {
+                        $guestCount = (int) $matches[1];
+                    } elseif (preg_match('/Adultos:\s*(\d+)\s*\|\s*Ni(?:ñ|n)os:\s*(\d+)/iu', $notes, $matches)) {
+                        // Reservas anteriores guardadas con adultos y niños por separado.
                         $guestCount = (int) $matches[1] + (int) $matches[2];
                     }
                     $stays[$id] = [
@@ -443,7 +492,7 @@ final class PortalRepository
         $statement = $connection->prepare(
             "SELECT r.cod_res, r.fec_res, r.fec_ent_res, r.fec_sal_res, r.est_res, r.not_res,
                     (LOWER(TRIM(COALESCE(r.est_res, ''))) IN ('pendiente', 'confirmada')
-                     AND r.fec_res >= DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+                     AND r.fec_res >= DATE_SUB(NOW(), INTERVAL " . PoliticaCancelacion::VENTANA_MINUTOS . " MINUTE)
                      AND r.fec_ent_res > NOW()
                      AND NOT EXISTS (
                          SELECT 1 FROM pagos pg
@@ -461,7 +510,7 @@ final class PortalRepository
                                )
                            )
                      )) AS puede_cancelar,
-                    GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(r.fec_res, INTERVAL 10 MINUTE))) AS segundos_cancelacion,
+                    GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), DATE_ADD(r.fec_res, INTERVAL " . PoliticaCancelacion::VENTANA_MINUTOS . " MINUTE))) AS segundos_cancelacion,
                     GROUP_CONCAT(DISTINCT h.num_hab ORDER BY h.num_hab ASC SEPARATOR ', ') AS num_hab,
                     GROUP_CONCAT(DISTINCT h.tipo_hab ORDER BY h.tipo_hab ASC SEPARATOR ', ') AS tipo_hab
              FROM reservas r

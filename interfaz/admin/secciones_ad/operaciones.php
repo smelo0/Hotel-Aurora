@@ -1,6 +1,6 @@
 <section id="sec-operaciones" class="seccion-contenido hidden">
 
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
 
         <h3 class="text-2xl font-black text-primary tracking-tight mb-2">Control de HouseKeeping</h3>
         <p class="text-xs text-slate-400 mb-8">Estado actual de las habitaciones.</p>

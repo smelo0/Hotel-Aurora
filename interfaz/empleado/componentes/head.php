@@ -39,7 +39,8 @@
     </script>
 
     <!-- Hojas de estilo locales -->
-    <link rel="stylesheet" href="css/estilos.css?v=8">
+    <link rel="stylesheet" href="css/estilos.css?v=12">
+    <?php include __DIR__ . '/../../../includes/interface_head.php'; ?>
     
     <!-- Favicon SVG Funcional con Isotipo en Dorado/Verde -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='50' fill='%2303271B'/><text x='50%' y='55%' font-size='60' text-anchor='middle' dominant-baseline='middle' fill='%23D7B06A' font-family='sans-serif' font-weight='bold'>A</text></svg>">

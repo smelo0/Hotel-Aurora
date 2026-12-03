@@ -6,7 +6,6 @@ if (
     require_once __DIR__ . '/../../../includes/sesion_seguridad.php';
     require_once __DIR__ . '/../../../configuracion/conexion.php';
     require_once __DIR__ . '/../../../configuracion/permiso.php';
-    require_once __DIR__ . '/../../../src/Reserva/RoomRateSettings.php';
 
     $rolUsuario = (int) ($_SESSION['emp_auth']['rol_usuario'] ?? 0);
     if (
@@ -23,8 +22,10 @@ if (
 if (!usuario_tiene_permiso($conexion, 'reservas.ver')) {
     return;
 }
-require_once __DIR__ . '/../../../src/Reserva/RoomRateSettings.php';
-$suplementoNinoAdicional = \App\Reserva\RoomRateSettings::additionalChildSupplement($conexion);
+
+// El panel del gerente usa index_ad.php; el de recepción define $panelReservasUrl = 'index_rec.php'.
+$panelReservasUrl = $panelReservasUrl ?? 'index_ad.php';
+$puedeEliminarReservas = usuario_tiene_permiso($conexion, 'reservas.eliminar');
 
 if (!function_exists('formatear_fecha_reserva_admin')) {
     function formatear_fecha_reserva_admin($fecha) {
@@ -48,7 +49,12 @@ if (!function_exists('separar_notas_reserva_admin')) {
             $resultado['peticion'] = $notas;
         }
 
-        if (preg_match('/^Adultos:\s*(\d+)\s*\|\s*Ni(?:ñ|n)os:\s*(\d+)\s*(.*)$/isu', $notas, $coincidencias)) {
+        if (preg_match('/^Personas:\s*(\d+)\s*(.*)$/isu', $notas, $coincidencias)) {
+            $personas = (int) $coincidencias[1];
+            $resto = trim($coincidencias[2] ?? '');
+            $resultado['huespedes'] = $personas . ' Persona' . ($personas === 1 ? '' : 's');
+            $resultado['peticion'] = trim(preg_replace('/^\R+/', '', $resto));
+        } elseif (preg_match('/^Adultos:\s*(\d+)\s*\|\s*Ni(?:ñ|n)os:\s*(\d+)\s*(.*)$/isu', $notas, $coincidencias)) {
             $adultos = (int) $coincidencias[1];
             $ninos = (int) $coincidencias[2];
             $resto = trim($coincidencias[3] ?? '');
@@ -64,7 +70,7 @@ $busquedaReservas = filter_input(INPUT_GET, 'admin_reservas_busqueda', FILTER_UN
 $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReservas, 0, 100, 'UTF-8')) : '';
 ?>
 <section id="sec-reservas" class="seccion-contenido hidden">
-    <div class="bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
+    <div class="admin-section-panel bg-white rounded-xl p-8 border border-primary/10 shadow-sm">
         <div class="flex justify-between items-end mb-8">
             <div>
                 <h3 class="text-2xl font-black text-primary tracking-tight">Gestión de Reservas</h3>
@@ -72,7 +78,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             </div>
 
             <div class="flex items-center gap-4">
-                <form method="get" action="index_ad.php" class="flex items-center gap-2">
+                <form method="get" action="<?php echo htmlspecialchars($panelReservasUrl, ENT_QUOTES, 'UTF-8'); ?>" class="flex items-center gap-2">
                     <input type="hidden" name="admin_seccion" value="reservas">
                     <div class="relative w-72">
                         <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-slate-400">search</span>
@@ -87,6 +93,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             </div>
         </div>
 
+        <div class="admin-table-scroll">
         <table class="w-full text-left">
             <thead class="bg-slate-50 text-[10px] font-black text-slate-400 uppercase tracking-widest border-b border-slate-200">
                 <tr>
@@ -96,6 +103,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                     <th class="p-4">Estado</th>
                     <th class="p-4">Peticiones</th>
                     <th class="p-4">Experiencias y room service</th>
+                    <th class="p-4 text-right">Total a pagar</th>
                     <th class="p-4 text-center">Acciones</th>
                 </tr>
             </thead>
@@ -174,6 +182,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                         if ($estado === 'Pendiente') $color_clase = 'bg-amber-100 text-amber-700';
                         if ($estado === 'En Casa') $color_clase = 'bg-blue-100 text-blue-700';
                         if ($estado === 'Cancelada') $color_clase = 'bg-red-100 text-red-700';
+                        if ($estado === 'No-show') $color_clase = 'bg-red-100 text-red-700';
 
                         $habitacionesAsignadas = [];
                         foreach (explode('||', (string) ($reserva['habitaciones'] ?? '')) as $habitacionItem) {
@@ -224,7 +233,25 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                         $totalRoomServiceReserva = 0;
                         $roomServicePorCobrar = 0;
 
+                        // Cuenta de la reserva (solo para mostrar): alojamiento + experiencias + room service,
+                        // con las mismas reglas del modal "Editar reserva".
+                        $reservaCancelada = in_array(strtolower(trim((string) $estado)), ['cancelada', 'cancelado'], true);
+                        $cuentaTotal = round((float) ($reserva['total_alojamiento'] ?? 0), 2);
+                        $cuentaPagado = min(round((float) ($reserva['pagado_alojamiento'] ?? 0), 2), $cuentaTotal);
+                        $cuentaPendiente = $reservaCancelada ? 0.0 : round(max(0.0, $cuentaTotal - $cuentaPagado), 2);
+
                         foreach ($experienciasPorReserva[$id_reserva] ?? [] as $experienciaReserva) {
+                            $agendaCancelada = strtolower(trim((string) ($experienciaReserva['estado_agenda'] ?? ''))) === 'cancelada'
+                                || strtolower(trim((string) ($experienciaReserva['estado_pago_experiencia'] ?? ''))) === 'cancelada';
+                            if (!$agendaCancelada) {
+                                $montoCuentaExp = round((float) ($experienciaReserva['monto_experiencia'] ?? 0), 2);
+                                $cuentaTotal += $montoCuentaExp;
+                                if (trim((string) ($experienciaReserva['estado_pago_experiencia'] ?? 'Pendiente')) === 'Pagada') {
+                                    $cuentaPagado += $montoCuentaExp;
+                                } elseif ($montoCuentaExp > 0) {
+                                    $cuentaPendiente += $montoCuentaExp;
+                                }
+                            }
                             $idAgenda = (int) ($experienciaReserva['id_agenda'] ?? 0);
                             $nombreExperiencia = htmlspecialchars((string) ($experienciaReserva['actividad'] ?? ''), ENT_QUOTES, 'UTF-8');
                             $fechaExperiencia = htmlspecialchars(
@@ -264,6 +291,12 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                                 continue;
                             }
                             $pedidoPagado = ($pedidoRoomService['estado_pago'] ?? '') === 'Pagado';
+                            $cuentaTotal += round((float) $pedidoRoomService['total'], 2);
+                            if ($pedidoPagado) {
+                                $cuentaPagado += round((float) $pedidoRoomService['total'], 2);
+                            } else {
+                                $cuentaPendiente += round((float) $pedidoRoomService['total'], 2);
+                            }
                             $totalRoomServiceReserva++;
                             if (!$pedidoPagado) {
                                 $roomServicePorCobrar++;
@@ -287,6 +320,21 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                                 . $panelDesplegableReserva($id_reserva, 'room_service', $tarjetasRoomService, $roomServicePorCobrar);
                         }
 
+                        $formatoPesosCuenta = static fn(float $valor): string => '$' . number_format($valor, 0, ',', '.');
+                        if ($cuentaPendiente > 0) {
+                            $cuentaPrincipal = '<span class="block text-base font-black text-amber-600">' . $formatoPesosCuenta($cuentaPendiente) . '</span>'
+                                . '<span class="block text-[10px] font-bold uppercase tracking-widest text-amber-600/70">Por cobrar</span>';
+                        } else {
+                            $cuentaPrincipal = '<span class="inline-flex rounded-full px-3 py-1 text-[9px] font-black uppercase tracking-widest '
+                                . ($reservaCancelada ? 'bg-slate-100 text-slate-500' : 'bg-green-100 text-green-700') . '">'
+                                . ($reservaCancelada ? 'Sin saldo' : 'Al día') . '</span>';
+                        }
+                        $cuentaDetalle = $cuentaTotal > 0
+                            ? '<span class="mt-1 block text-[10px] font-bold text-slate-400">Total ' . $formatoPesosCuenta($cuentaTotal)
+                                . ' · Pagado ' . $formatoPesosCuenta(min($cuentaPagado, $cuentaTotal)) . '</span>'
+                            : '';
+                        $cuentaCelda = '<div class="leading-tight">' . $cuentaPrincipal . $cuentaDetalle . '</div>';
+
                         $nombreUsuario = htmlspecialchars($reserva['nom_usu'] ?? 'Huésped desconocido', ENT_QUOTES, 'UTF-8');
 
                         // Datos mínimos para abrir el modal; la cuenta completa se consulta en cuenta_reserva.php.
@@ -296,7 +344,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                         ], JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8');
 
                         echo '<tr class="hover:bg-slate-50 transition-colors" data-reserva-id="' . $id_reserva . '">';
-                        echo '<td class="py-5 px-4 align-middle font-semibold text-slate-800">' . $nombreUsuario . '</td>';
+                        echo '<td class="py-5 px-4 align-middle font-semibold text-slate-800"><span class="mb-1 block w-fit rounded-md bg-primary/10 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-primary" title="Número de reserva">Reserva #' . $id_reserva . '</span>' . $nombreUsuario . '</td>';
                         echo '<td class="py-5 px-4 align-middle text-slate-600 font-bold">'
                             . '<div class="flex items-start gap-2"><span class="material-symbols-outlined text-[17px] text-primary">hotel</span>'
                             . '<div class="flex flex-col gap-2">' . $habitacionesHtml . '</div></div>'
@@ -305,15 +353,18 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                         echo '<td class="py-5 px-4 align-middle"><span class="' . $color_clase . ' px-3 py-1 rounded-full text-[9px] uppercase tracking-widest">' . htmlspecialchars($estado, ENT_QUOTES, 'UTF-8') . '</span></td>';
                         echo '<td class="py-5 px-4 align-middle max-w-xs">' . $notas_tabla . '</td>';
                         echo '<td class="py-5 px-4 align-middle min-w-64">' . $experienciasTabla . '</td>';
+                        echo '<td class="py-5 px-4 align-middle text-right whitespace-nowrap" data-total-cuenta="' . htmlspecialchars(number_format($cuentaPendiente, 2, '.', ''), ENT_QUOTES, 'UTF-8') . '">' . $cuentaCelda . '</td>';
                         echo '<td class="py-5 px-4 align-middle"><div class="flex justify-center gap-2">';
                         echo "<button onclick=\"abrirEdicion(this)\" class=\"ui-action bg-amber-400 text-white px-5 py-2 rounded-lg hover:bg-amber-500 hover:shadow-lg hover:opacity-95 shadow-sm btn-editar-reserva\" title=\"Editar Reserva\" data-id=\"$id_reserva\" data-estado=\"" . htmlspecialchars($estado, ENT_QUOTES, 'UTF-8') . "\" data-habitacion=\"$hab_segura\" data-notas=\"$notas_seguras\" data-saldo-pendiente=\"$saldo_pendiente\" data-tiene-cobro=\"" . (!empty($reserva['tiene_cobro']) ? '1' : '0') . "\" data-detalles-json=\"$detallesJson\"><span class=\"material-symbols-outlined text-sm\">edit</span></button>";
-                        echo "<button onclick=\"confirmarEliminacion($id_reserva)\" class=\"ui-action bg-red-500 text-white px-5 py-2 rounded-lg hover:bg-red-600 hover:shadow-lg hover:opacity-95 shadow-sm\" title=\"Eliminar Reserva\"><span class=\"material-symbols-outlined text-sm\">delete</span></button>";
+                        if ($puedeEliminarReservas) {
+                            echo "<button onclick=\"confirmarEliminacion($id_reserva)\" class=\"ui-action bg-red-500 text-white px-5 py-2 rounded-lg hover:bg-red-600 hover:shadow-lg hover:opacity-95 shadow-sm\" title=\"Eliminar Reserva\"><span class=\"material-symbols-outlined text-sm\">delete</span></button>";
+                        }
                         echo '</div>';
                         echo '</td>';
                         echo '</tr>';
                     }
                 } else {
-                    echo '<tr><td colspan="7" class="p-4 text-center text-slate-400">No hay reservas registradas en el sistema.</td></tr>';
+                    echo '<tr><td colspan="8" class="p-4 text-center text-slate-400">No hay reservas registradas en el sistema.</td></tr>';
                 }
 
                 $huespedes_reserva =$datosReservasAdmin['huespedes'] ?? [];
@@ -321,6 +372,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 ?>
             </tbody>
         </table>
+        </div>
 
         <!-- Paginación -->
         <div id="reservasPaginacion" class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
@@ -330,11 +382,11 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             </p>
             <nav class="flex items-center gap-2" aria-label="Paginación de reservas">
                 <?php if ($paginacionReservas['pagina'] > 1): ?>
-                    <a href="index_ad.php?<?php echo htmlspecialchars($consultaPaginacionReservas($paginacionReservas['pagina'] - 1), ENT_QUOTES, 'UTF-8'); ?>" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">Anterior</a>
+                    <a href="<?php echo htmlspecialchars($panelReservasUrl, ENT_QUOTES, 'UTF-8'); ?>?<?php echo htmlspecialchars($consultaPaginacionReservas($paginacionReservas['pagina'] - 1), ENT_QUOTES, 'UTF-8'); ?>" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">Anterior</a>
                 <?php endif; ?>
                 <span class="px-2 text-xs font-bold text-slate-500">Página <?php echo (int) $paginacionReservas['pagina']; ?> de <?php echo (int)$paginacionReservas['paginas']; ?></span>
                 <?php if ($paginacionReservas['pagina'] <$paginacionReservas['paginas']): ?>
-                    <a href="index_ad.php?<?php echo htmlspecialchars($consultaPaginacionReservas($paginacionReservas['pagina'] + 1), ENT_QUOTES, 'UTF-8'); ?>" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">Siguiente</a>
+                    <a href="<?php echo htmlspecialchars($panelReservasUrl, ENT_QUOTES, 'UTF-8'); ?>?<?php echo htmlspecialchars($consultaPaginacionReservas($paginacionReservas['pagina'] + 1), ENT_QUOTES, 'UTF-8'); ?>" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50">Siguiente</a>
                 <?php endif; ?>
             </nav>
         </div>
@@ -389,18 +441,15 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                     </select>
                     <p id="mensajeDisponibilidadHabitacionesReserva" class="mt-2 text-xs text-slate-500" role="status" aria-live="polite">Selecciona entrada y salida para consultar las habitaciones disponibles.</p>
                 </div>
-                <div class="grid gap-4 sm:grid-cols-2">
-                    <label class="block text-xs font-black uppercase tracking-wider text-slate-500">Adultos
-                        <input type="number" id="cantAdultosReserva" name="cant_adultos" min="1" max="4" value="1" required class="reserva-field mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold normal-case">
-                    </label>
-                    <label class="block text-xs font-black uppercase tracking-wider text-slate-500">Niños
-                        <input type="number" id="cantNinosReserva" name="cant_ninos" min="0" max="4" value="0" required class="reserva-field mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold normal-case">
-                    </label>
-                </div>
-                <div id="edadesNinosReservaAdmin" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <p class="text-xs font-black uppercase tracking-wider text-slate-500">Edad de cada niño</p>
-                    <div id="edadesNinosReservaAdminLista" class="mt-3 grid gap-3 sm:grid-cols-2"></div>
-                    <p id="descripcionCargoNinoAdmin" class="mt-2 text-xs text-slate-500">La tarifa estándar cubre hasta 4 huéspedes (máximo 3 en habitaciones sencillas). Los niños de 0 a 2 años no tienen costo; los de 3 a 12 años suman $<?php echo number_format($suplementoNinoAdicional, 0, ',', '.'); ?> por noche al superar los 4 huéspedes incluidos.</p>
+                <div>
+                    <div class="grid gap-4 sm:grid-cols-2">
+                        <label class="block text-xs font-black uppercase tracking-wider text-slate-500">Adultos
+                            <input type="number" id="cantAdultosReserva" name="cant_adultos" min="1" max="5" value="1" required class="reserva-field mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold normal-case">
+                        </label>
+                        <label class="block text-xs font-black uppercase tracking-wider text-slate-500">Niños
+                            <input type="number" id="cantNinosReserva" name="cant_ninos" min="0" max="4" value="0" required class="reserva-field mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold normal-case">
+                        </label>
+                    </div>
                 </div>
                 <label class="block text-xs font-black uppercase tracking-wider text-slate-500">Peticiones especiales
                     <textarea name="notas_reserva" rows="2" maxlength="500" class="reserva-field mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-medium normal-case" placeholder="Opcional"></textarea>
@@ -490,7 +539,9 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                             <option value="Pendiente">Pendiente</option>
                             <option value="Confirmada">Confirmada</option>
                             <option value="En Casa">En Casa</option>
+                            <option value="Finalizada">Finalizada</option>
                             <option value="Cancelada">Cancelada</option>
+                            <option value="No-show">No-show</option>
                         </select>
                         <p id="editEstadoAvisoCobro" class="mt-2 hidden text-xs font-bold text-rose-600">No se puede cancelar porque esta reserva ya tiene cobros registrados.</p>
                     </div>
@@ -557,14 +608,6 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
     <!-- SCRIPT JAVASCRIPT -->
     <script>
         const HUESPEDES_RESERVA = <?php echo json_encode($huespedes_reserva, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
-        const POLITICA_TARIFA_RESERVA = {
-            ocupacionEstandar: <?php echo \App\Reserva\RoomRateCalculator::STANDARD_OCCUPANCY; ?>,
-            suplementoNinoAdicional: <?php echo $suplementoNinoAdicional; ?>,
-            edadMaximaSinCosto: <?php echo \App\Reserva\RoomRateCalculator::FREE_CHILD_MAX_AGE; ?>,
-            edadMaximaNino: <?php echo \App\Reserva\RoomRateCalculator::MAX_CHILD_AGE; ?>
-        };
-        const huespedesAdminState = { adultos: 1, ninos: 0 };
-        const edadesNinosAdmin = [];
         const formatoMonedaReserva = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
 
         let solicitudDisponibilidadHabitacionesAdmin = 0;
@@ -574,8 +617,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 const mensaje = document.getElementById('mensajeDisponibilidadHabitacionesReserva');
                 const entrada = form?.elements.namedItem('fecha_in')?.value || '';
                 const salida = form?.elements.namedItem('fecha_out')?.value || '';
-                const adultos = Number(document.getElementById('cantAdultosReserva')?.value || 1);
-                const ninos = Number(document.getElementById('cantNinosReserva')?.value || 0);
+                const personas = Number(document.getElementById('cantAdultosReserva')?.value || 1) + Number(document.getElementById('cantNinosReserva')?.value || 0);
                 const solicitud = ++solicitudDisponibilidadHabitacionesAdmin;
                 selector.replaceChildren(new Option('Selecciona primero las fechas', ''));
                 selector.disabled = true;
@@ -586,7 +628,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 }
                 if (mensaje) mensaje.textContent = 'Consultando habitaciones disponibles...';
                 try {
-                    const parametros = new URLSearchParams({ checkin: entrada, checkout: salida, adultos: String(adultos), ninos: String(ninos) });
+                    const parametros = new URLSearchParams({ checkin: entrada, checkout: salida, personas: String(personas) });
                     const respuesta = await fetch(`../../controladores/disponibilidad_reserva_admin.php?${parametros}`, {
                         headers: { Accept: 'application/json' },
                         credentials: 'same-origin'
@@ -598,15 +640,12 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                     datos.habitaciones.forEach(habitacion => {
                         const capacidad = habitacion.capacidad;
                         const opcion = new Option(
-                            `Hab. ${habitacion.numero} · ${habitacion.tipo} · ${new Intl.NumberFormat('es-CO').format(habitacion.precio)} COP/noche · máximo ${capacidad.personas} personas`,
+                            `Hab. ${habitacion.numero} · ${habitacion.tipo} · ${new Intl.NumberFormat('es-CO').format(habitacion.precio)} COP/noche${habitacion.precio_original ? ' (oferta)' : ''} · máximo ${capacidad.personas} personas`,
                             String(habitacion.id)
                         );
                         opcion.dataset.price = String(habitacion.precio);
-                        opcion.dataset.singlePersonPrice = habitacion.precio_una_persona === null ? '' : String(habitacion.precio_una_persona);
                         opcion.dataset.roomType = habitacion.tipo;
                         opcion.dataset.maxPeople = String(capacidad.personas);
-                        opcion.dataset.maxAdults = String(capacidad.adultos);
-                        opcion.dataset.maxChildren = String(capacidad.ninos);
                         selector.add(opcion);
                     });
                     selector.disabled = datos.habitaciones.length === 0;
@@ -627,10 +666,12 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 const adultos = document.getElementById('cantAdultosReserva');
                 const ninos = document.getElementById('cantNinosReserva');
                 if (!opcion?.value || !adultos || !ninos) return;
-                adultos.max = opcion.dataset.maxAdults || '4';
-                ninos.max = opcion.dataset.maxChildren || '4';
-                if (Number(adultos.value) > Number(adultos.max)) adultos.value = adultos.max;
-                if (Number(ninos.value) > Number(ninos.max)) ninos.value = ninos.max;
+                const maximo = Number(opcion.dataset.maxPeople || 5);
+                adultos.max = String(maximo);
+                ninos.max = String(Math.max(0, maximo - 1));
+                // Si el total supera el límite de la habitación, se quitan niños primero y luego adultos.
+                while (Number(adultos.value) + Number(ninos.value) > maximo && Number(ninos.value) > 0) ninos.value = Number(ninos.value) - 1;
+                while (Number(adultos.value) + Number(ninos.value) > maximo && Number(adultos.value) > 1) adultos.value = Number(adultos.value) - 1;
             }
 
         function actualizarTotalReservaPreview() {
@@ -639,8 +680,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             const entrada = form?.elements.namedItem('fecha_in')?.value;
             const salida = form?.elements.namedItem('fecha_out')?.value;
             const precioBase = Number(habitacion?.selectedOptions[0]?.dataset.price || 0);
-            const adultos = Number(document.getElementById('cantAdultosReserva')?.value || 1);
-            const edades = Array.from(document.querySelectorAll('[data-edad-nino-admin]')).map(select => select.value);
+            const personas = Math.max(1, Number(document.getElementById('cantAdultosReserva')?.value || 1) + Number(document.getElementById('cantNinosReserva')?.value || 0));
             const totalElement = document.getElementById('totalReservaPreview');
             const detalleElement = document.getElementById('detalleTotalReservaPreview');
             if (!totalElement || !detalleElement) return;
@@ -658,53 +698,21 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 return;
             }
 
-            const ninosIncluidos = Math.max(0, POLITICA_TARIFA_RESERVA.ocupacionEstandar - adultos);
-            const ninosAdicionalesConCosto = edades.slice(ninosIncluidos)
-                .filter(edad => Number(edad) > POLITICA_TARIFA_RESERVA.edadMaximaSinCosto).length;
-            const precioUnaPersona = Number(habitacion?.selectedOptions[0]?.dataset.singlePersonPrice || 0);
-            const tarifaNoche = adultos + edades.length === 1 && precioUnaPersona > 0
-                ? precioUnaPersona
-                : precioBase + ninosAdicionalesConCosto * POLITICA_TARIFA_RESERVA.suplementoNinoAdicional;
+            const tarifaNoche = precioBase;
             const subtotal = tarifaNoche * noches;
             const iva = Math.round(subtotal * 0.19 * 100) / 100;
             const total = subtotal + iva;
             totalElement.textContent = formatoMonedaReserva.format(total);
-            const faltanEdades = edades.some(edad => edad === '');
-            detalleElement.textContent = `${noches} noche(s) · tarifa ${formatoMonedaReserva.format(tarifaNoche)}/noche · subtotal ${formatoMonedaReserva.format(subtotal)} + IVA 19% ${formatoMonedaReserva.format(iva)}.${faltanEdades ? ' Completa las edades para precisar la tarifa.' : ''}`;
-        }
-
-        function actualizarEdadesNinosAdmin() {
-            const box = document.getElementById('edadesNinosReservaAdmin');
-            const list = document.getElementById('edadesNinosReservaAdminLista');
-            const cantidad = Math.max(0, Number(document.getElementById('cantNinosReserva')?.value || 0));
-            if (!box || !list) return;
-            while (edadesNinosAdmin.length < cantidad) edadesNinosAdmin.push('');
-            edadesNinosAdmin.length = cantidad;
-            box.classList.toggle('hidden', cantidad === 0);
-            list.innerHTML = edadesNinosAdmin.map((edad, indice) => `
-                <label class="block text-xs font-bold text-slate-600">Edad del niño ${indice + 1}
-                    <select name="edades_ninos[]" data-edad-nino-admin required class="mt-1 w-full rounded-lg border-slate-200 bg-white p-3 text-sm">
-                        <option value="" ${edad === '' ? 'selected' : ''}>Selecciona edad</option>
-                        ${Array.from({ length: POLITICA_TARIFA_RESERVA.edadMaximaNino + 1 }, (_, edadOpcion) => `<option value="${edadOpcion}" ${edad !== '' && Number(edad) === edadOpcion ? 'selected' : ''}>${edadOpcion} ${edadOpcion === 1 ? 'año' : 'años'}</option>`).join('')}
-                    </select>
-                </label>`).join('');
-            actualizarTotalReservaPreview();
+            detalleElement.textContent = `${noches} noche(s) · tarifa ${formatoMonedaReserva.format(tarifaNoche)}/noche · subtotal ${formatoMonedaReserva.format(subtotal)} + IVA 19% ${formatoMonedaReserva.format(iva)}.`;
         }
 
         function sincronizarHuespedesAdmin() {
             const adultos = document.getElementById('cantAdultosReserva');
             const ninos = document.getElementById('cantNinosReserva');
-            huespedesAdminState.adultos = Math.max(1, Number(adultos?.value || 1));
-            huespedesAdminState.ninos = Math.max(0, Number(ninos?.value || 0));
-            if (adultos) adultos.value = huespedesAdminState.adultos;
-            if (ninos) ninos.value = huespedesAdminState.ninos;
-            const contadorAdultos = document.getElementById('contadorAdultosAdmin');
-            const contadorNinos = document.getElementById('contadorNinosAdmin');
-            const resumen = document.getElementById('resumenHuespedesAdmin');
-            if (contadorAdultos) contadorAdultos.innerText = huespedesAdminState.adultos;
-            if (contadorNinos) contadorNinos.innerText = huespedesAdminState.ninos;
-            if (resumen) resumen.innerText = `${huespedesAdminState.adultos} Adulto${huespedesAdminState.adultos === 1 ? '' : 's'}, ${huespedesAdminState.ninos} Niño${huespedesAdminState.ninos === 1 ? '' : 's'}`;
-            actualizarEdadesNinosAdmin();
+            if (adultos) adultos.value = Math.max(1, Number(adultos.value || 1));
+            if (ninos) ninos.value = Math.max(0, Number(ninos.value || 0));
+            actualizarLimitesHabitacionAdmin();
+            actualizarTotalReservaPreview();
         }
 
         document.getElementById('formCrearReserva')?.addEventListener('input', evento => {
@@ -730,8 +738,11 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
         });
 
         function confirmarEliminacion(idReserva) {
-            if (typeof confirmarEliminacionReservaPremium === 'function') {
-                confirmarEliminacionReservaPremium(idReserva);
+            if (!window.confirm('¿Eliminar la reserva #' + idReserva + '? Esta acción no se puede deshacer.')) return;
+            if (typeof window.eliminarReservaEnVivo === 'function') {
+                window.eliminarReservaEnVivo(idReserva);
+            } else {
+                alert('No se pudo cargar la función de eliminar. Recarga la página e inténtalo de nuevo.');
             }
         }
 
@@ -802,20 +813,6 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
 
         function togglePopoverHuespedesAdmin() {
             document.getElementById('popoverHuespedesAdmin').classList.toggle('hidden');
-        }
-
-        function cambiarHuespedesAdmin(tipo, delta) {
-            const minimo = tipo === 'adultos' ? 1 : 0;
-            huespedesAdminState[tipo] = Math.max(minimo, huespedesAdminState[tipo] + delta);
-            const contadorAdultos = document.getElementById('contadorAdultosAdmin');
-            const contadorNinos = document.getElementById('contadorNinosAdmin');
-            const resumen = document.getElementById('resumenHuespedesAdmin');
-            if (contadorAdultos) contadorAdultos.innerText = huespedesAdminState.adultos;
-            if (contadorNinos) contadorNinos.innerText = huespedesAdminState.ninos;
-            document.getElementById('cantAdultosReserva').value = huespedesAdminState.adultos;
-            document.getElementById('cantNinosReserva').value = huespedesAdminState.ninos;
-            if (resumen) resumen.innerText = `${huespedesAdminState.adultos} Adulto${huespedesAdminState.adultos === 1 ? '' : 's'}, ${huespedesAdminState.ninos} Niño${huespedesAdminState.ninos === 1 ? '' : 's'}`;
-            actualizarEdadesNinosAdmin();
         }
 
         function abrirSubModalNuevoHuesped() {
@@ -968,6 +965,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 ['alojamiento', 'hotel', 'Alojamiento'],
                 ['experiencia', 'celebration', 'Experiencias'],
                 ['room_service', 'room_service', 'Room Service'],
+                ['adicional', 'add_card', 'Cobro adicional'],
             ];
             const metodos = '<option value="">Método general</option><option value="Efectivo">Efectivo</option><option value="Tarjeta">Tarjeta</option><option value="Transferencia">Transferencia</option>';
             let html = '';
@@ -975,7 +973,7 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 const lineas = cuenta.lineas.filter(l => l.tipo === tipo);
                 let cuerpo = '';
                 if (!lineas.length) {
-                    cuerpo = `<p class="italic text-slate-400 text-xs py-1">${tipo === 'experiencia' ? 'Sin experiencias registradas.' : 'Sin pedidos de room service registrados.'}</p>`;
+                    cuerpo = `<p class="italic text-slate-400 text-xs py-1">${tipo === 'experiencia' ? 'Sin experiencias registradas.' : (tipo === 'adicional' ? 'Sin cobros adicionales.' : 'Sin pedidos de room service registrados.')}</p>`;
                 }
                 lineas.forEach(l => {
                     const clave = `${l.tipo}|${l.id}`;
@@ -995,6 +993,28 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                                 class="w-32 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700" title="Monto a cobrar en pesos (puedes cobrar solo una parte)">` : ''}
                             <select data-cuenta-metodo="${escaparCuenta(clave)}" class="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-600">${metodos}</select>
                         </div>` : '';
+                    const dividirAlojamiento = (l.tipo === 'alojamiento' && l.cobrable) ? `
+                        <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                            <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
+                                <input type="checkbox" id="cuentaDividirCheck" class="rounded border-slate-300"> Dividir el pago del alojamiento en dos métodos
+                            </label>
+                            <div id="cuentaDividirCampos" class="mt-3 hidden space-y-2">
+                                <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                                    <span class="w-14">Parte 1</span>
+                                    <input type="text" id="cuentaDividirMontoA" inputmode="numeric" maxlength="13" placeholder="Monto"
+                                        class="w-32 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700" title="Cuánto se paga con el primer método">
+                                    <select id="cuentaDividirMetodoA" class="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-600">${metodosDivision('Transferencia')}</select>
+                                    <button type="button" id="cuentaDividirMitad" class="text-[11px] font-bold text-primary underline">Mitad</button>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                                    <span class="w-14">Parte 2</span>
+                                    <span id="cuentaDividirMontoB" class="inline-block w-32 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700">$0</span>
+                                    <select id="cuentaDividirMetodoB" class="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-600">${metodosDivision('Efectivo')}</select>
+                                    <span class="text-slate-400">el resto</span>
+                                </div>
+                                <p class="text-[10px] text-slate-400">Se registran dos pagos del alojamiento, cada uno con su método y su factura.</p>
+                            </div>
+                        </div>` : '';
                     cuerpo += `
                         <div class="py-2 border-b border-slate-100 last:border-0">
                             <div class="flex items-start justify-between gap-3">
@@ -1004,9 +1024,24 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                                     <p class="text-[11px] mt-0.5">${etiqueta}${l.nota ? ` <span class="text-slate-400">· ${escaparCuenta(l.nota)}</span>` : ''}</p>
                                 </div>
                                 <span class="font-bold text-slate-700 whitespace-nowrap">${l.total > 0 ? moneda(l.total) : 'Sin precio'}</span>
-                            </div>${controles}
+                            </div>${controles}${dividirAlojamiento}
+                            ${(l.tipo === 'adicional' && l.pendiente > 0) ? `<button type="button" onclick="quitarCobroAdicional(${Number(l.id)})" class="mt-2 text-[11px] font-bold text-rose-600 underline">Quitar cobro</button>` : ''}
                         </div>`;
                 });
+                if (tipo === 'adicional' && !/^cancelad/i.test(cuenta.estado)) {
+                    cuerpo += `
+                        <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                            <p class="text-[11px] font-bold text-slate-700">Agregar cobro adicional (se cobra junto con los demás conceptos)</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <input type="text" id="adicionalDescripcion" maxlength="70" placeholder="Descripción (ej. daño de toalla, minibar)"
+                                    class="min-w-[180px] flex-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700">
+                                <input type="text" id="adicionalMonto" inputmode="numeric" maxlength="13" placeholder="Valor (COP)" oninput="this.value = formatearMontoCuenta(this.value)"
+                                    class="w-32 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700">
+                                <button type="button" id="btnAgregarAdicional" onclick="agregarCobroAdicional()" class="rounded-md bg-primary px-3 py-1.5 text-xs font-bold text-white hover:bg-heading">Agregar</button>
+                            </div>
+                            <p id="adicionalError" class="hidden text-[11px] font-bold text-rose-600"></p>
+                        </div>`;
+                }
                 html += `
                     <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                         <p class="text-xs font-black text-slate-700 flex items-center gap-1.5 mb-2"><span class="material-symbols-outlined text-sm text-primary">${icono}</span> ${titulo}</p>
@@ -1040,6 +1075,26 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
                 campo.addEventListener('change', actualizarSeleccionCuenta);
                 campo.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
             });
+            const checkDividir = document.getElementById('cuentaDividirCheck');
+            if (checkDividir) {
+                const campoA = document.getElementById('cuentaDividirMontoA');
+                const mitad = () => {
+                    const linea = cuentaReservaActual?.lineas.find(x => x.tipo === 'alojamiento');
+                    if (!linea) return;
+                    campoA.value = formatearMontoCuenta(Math.floor(montoLineaCuenta(linea) / 2));
+                    actualizarSeleccionCuenta();
+                };
+                checkDividir.addEventListener('change', () => {
+                    if (checkDividir.checked && !campoA.value) mitad();
+                    else actualizarSeleccionCuenta();
+                });
+                campoA.addEventListener('input', () => {
+                    campoA.value = formatearMontoCuenta(campoA.value);
+                    actualizarSeleccionCuenta();
+                });
+                campoA.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+                document.getElementById('cuentaDividirMitad').addEventListener('click', mitad);
+            }
             actualizarSeleccionCuenta();
         }
 
@@ -1060,25 +1115,116 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             return Number.isFinite(valor) ? Math.min(Math.max(valor, 0), linea.pendiente) : 0;
         }
 
+        function metodosDivision(seleccionado) {
+            return ['Efectivo', 'Tarjeta', 'Transferencia']
+                .map(m => `<option value="${m}"${m === seleccionado ? ' selected' : ''}>${m}</option>`).join('');
+        }
+
+        function montoDigitosCuenta(id) {
+            const digitos = (document.getElementById(id)?.value || '').replace(/\D/g, '');
+            return digitos === '' ? 0 : Number(digitos);
+        }
+
+        function divisionActiva() {
+            return !!document.getElementById('cuentaDividirCheck')?.checked;
+        }
+
+        // Muestra/oculta los campos de la división y calcula la parte 2 (el resto) en pantalla.
+        function actualizarDivisionAlojamiento() {
+            const check = document.getElementById('cuentaDividirCheck');
+            if (!check || !cuentaReservaActual) return;
+            const campos = document.getElementById('cuentaDividirCampos');
+            campos?.classList.toggle('hidden', !check.checked);
+            const selectGeneral = document.querySelector(`#editCuentaLineas [data-cuenta-metodo="${CSS.escape('alojamiento|0')}"]`);
+            if (selectGeneral) selectGeneral.disabled = check.checked;
+            if (!check.checked) return;
+            const linea = cuentaReservaActual.lineas.find(x => x.tipo === 'alojamiento');
+            const total = linea ? montoLineaCuenta(linea) : 0;
+            const parteA = montoDigitosCuenta('cuentaDividirMontoA');
+            const resto = Math.round((total - parteA) * 100) / 100;
+            const etiqueta = document.getElementById('cuentaDividirMontoB');
+            if (etiqueta) {
+                etiqueta.textContent = formatoMonedaReserva.format(Math.max(0, resto));
+                etiqueta.classList.toggle('text-rose-600', !(parteA > 0 && resto > 0));
+            }
+        }
+
+        // Devuelve una o dos partes del alojamiento según el cobro esté dividido o no.
+        function partesAlojamientoCuenta(linea, montoTotal, metodo) {
+            if (!divisionActiva()) {
+                return [{ tipo: linea.tipo, id: linea.id, metodo, monto: montoTotal }];
+            }
+            const parteA = montoDigitosCuenta('cuentaDividirMontoA');
+            const parteB = Math.round((montoTotal - parteA) * 100) / 100;
+            return [
+                { tipo: linea.tipo, id: linea.id, metodo: document.getElementById('cuentaDividirMetodoA')?.value || 'Transferencia', monto: parteA, dividido: true },
+                { tipo: linea.tipo, id: linea.id, metodo: document.getElementById('cuentaDividirMetodoB')?.value || 'Efectivo', monto: parteB, dividido: true },
+            ];
+        }
+
+        async function enviarCobroAdicional(parametros, error) {
+            error.classList.add('hidden');
+            try {
+                const respuesta = await fetch('../../controladores/cuenta_reserva.php', {
+                    method: 'POST',
+                    headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    body: new URLSearchParams({
+                        cod_res: document.getElementById('edit_cod_res').value,
+                        csrf_token: document.querySelector('#formEditarReserva [name="csrf_token"]').value,
+                        ...parametros,
+                    })
+                });
+                const datos = await leerRespuestaCuenta(respuesta);
+                if (!respuesta.ok || datos.status !== 'exito') throw new Error(datos.mensaje || 'No se pudo guardar el cobro adicional.');
+                pintarCuentaReserva(datos.cuenta);
+                if (typeof refrescarTablaReservas === 'function') await refrescarTablaReservas();
+                if (typeof notificarCambioReservas === 'function') notificarCambioReservas();
+            } catch (e) {
+                error.textContent = e.message;
+                error.classList.remove('hidden');
+            }
+        }
+
+        async function agregarCobroAdicional() {
+            const error = document.getElementById('adicionalError');
+            const descripcion = document.getElementById('adicionalDescripcion').value.trim();
+            const monto = montoDigitosCuenta('adicionalMonto');
+            if (!descripcion || !(monto > 0)) {
+                error.textContent = 'Escribe la descripción y un valor mayor a 0.';
+                error.classList.remove('hidden');
+                return;
+            }
+            const boton = document.getElementById('btnAgregarAdicional');
+            boton.disabled = true;
+            await enviarCobroAdicional({ accion: 'agregar_adicional', descripcion, monto: String(monto) }, error);
+            boton.disabled = false;
+        }
+
+        async function quitarCobroAdicional(idCobro) {
+            const error = document.getElementById('adicionalError');
+            if (!error) return;
+            await enviarCobroAdicional({ accion: 'eliminar_adicional', id_cobro: String(idCobro) }, error);
+        }
+
         function lineasSeleccionadasCuenta() {
             if (!cuentaReservaActual) return [];
             return cuentaReservaActual.lineas
                 .filter(l => l.cobrable)
                 .filter(l => document.querySelector(`#editCuentaLineas [data-cuenta-check="${CSS.escape(l.tipo + '|' + l.id)}"]`)?.checked)
-                .map(l => {
+                .flatMap(l => {
                     const metodo = document.querySelector(`#editCuentaLineas [data-cuenta-metodo="${CSS.escape(l.tipo + '|' + l.id)}"]`)?.value || '';
-                    const linea = { tipo: l.tipo, id: l.id, metodo };
-                    if (l.tipo === 'alojamiento') linea.monto = montoLineaCuenta(l);
-                    return linea;
+                    if (l.tipo === 'alojamiento') return partesAlojamientoCuenta(l, montoLineaCuenta(l), metodo);
+                    return [{ tipo: l.tipo, id: l.id, metodo }];
                 });
         }
 
         function actualizarSeleccionCuenta() {
             if (!cuentaReservaActual) return;
+            actualizarDivisionAlojamiento();
             let total = 0;
             lineasSeleccionadasCuenta().forEach(sel => {
                 const l = cuentaReservaActual.lineas.find(x => x.tipo === sel.tipo && x.id === sel.id);
-                total += sel.tipo === 'alojamiento' ? sel.monto : l.pendiente;
+                total += sel.tipo === 'alojamiento' ? Math.max(0, sel.monto) : l.pendiente;
             });
             document.getElementById('editCuentaSeleccion').textContent = formatoMonedaReserva.format(total);
         }
@@ -1089,12 +1235,11 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
 
         function cobrarTodoCuenta() {
             if (!cuentaReservaActual) return;
-            cobrarCuentaReserva(cuentaReservaActual.lineas.filter(l => l.cobrable).map(l => ({
-                tipo: l.tipo,
-                id: l.id,
-                metodo: '',
-                ...(l.tipo === 'alojamiento' ? { monto: l.pendiente } : {}),
-            })));
+            cobrarCuentaReserva(cuentaReservaActual.lineas.filter(l => l.cobrable).flatMap(l => (
+                l.tipo === 'alojamiento'
+                    ? partesAlojamientoCuenta(l, l.pendiente, '')
+                    : [{ tipo: l.tipo, id: l.id, metodo: '' }]
+            )));
         }
 
         async function cobrarCuentaReserva(lineas) {
@@ -1104,6 +1249,11 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             error.classList.add('text-rose-600');
             if (!lineas.length) {
                 error.textContent = 'Selecciona al menos un concepto para cobrar.';
+                error.classList.remove('hidden');
+                return;
+            }
+            if (lineas.some(l => l.dividido && !(l.monto > 0))) {
+                error.textContent = 'En el pago dividido, las dos partes deben ser mayores que cero y sumar el monto del alojamiento.';
                 error.classList.remove('hidden');
                 return;
             }
@@ -1171,7 +1321,9 @@ $busquedaReservas = is_string($busquedaReservas) ? trim(mb_substr($busquedaReser
             const moneda = valor => formatoMonedaReserva.format(Number(valor) || 0);
             const concepto = f => f.tipo === 'experiencia'
                 ? `Experiencia: ${f.experiencia}`
-                : (f.tipo === 'room_service'
+                : (f.tipo === 'adicional'
+                ? `Cobro adicional: ${f.descripcion}`
+                : f.tipo === 'room_service'
                     ? `Room service ${(f.pedidos || []).map(id => '#' + id).join(', ')}`
                     : `Alojamiento (${f.noches} noche(s), IVA incluido)`);
             const filas = facturas.map(f => `<tr><td>${escaparCuenta(f.folio)}</td><td>${escaparCuenta(concepto(f))}</td><td>${escaparCuenta(f.metodo_pago)}</td><td>${moneda(f.monto)}</td></tr>`).join('');

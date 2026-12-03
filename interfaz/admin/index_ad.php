@@ -23,10 +23,56 @@ $firma_actor_panel = hash_hmac(
 require_once '../../configuracion/conexion.php';
 require_once '../../configuracion/permiso.php';
 require_once '../../src/RoomService/RoomServiceSchemaMigrator.php';
+require_once '../../src/Reception/ReceptionRoleMigrator.php';
 /** @var mysqli $conexion */
 // Room Service: crea tablas y permisos la primera vez (no hace nada si ya existen).
 \App\RoomService\RoomServiceSchemaMigrator::asegurar($conexion);
+// Recepcionista: crea el rol y sus permisos básicos la primera vez (no hace nada si ya existe).
+\App\Reception\ReceptionRoleMigrator::asegurar($conexion);
+// Datos del dashboard en JSON: los consulta el panel cada pocos segundos para refrescarse solo (sin recargar la página).
+// Va ANTES de head.php para que la respuesta sea JSON puro, sin el HTML del documento.
+if (($_GET['dashboard_datos'] ?? '') === '1') {
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    header('Content-Type: application/json; charset=utf-8');
+
+    if (!usuario_tiene_permiso($conexion, 'dashboard.ver')) {
+        http_response_code(403);
+        echo json_encode(['status' => 'error', 'mensaje' => 'No tienes permisos para ver el dashboard'], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+
+    try {
+        $repositorioDashboard = new \App\Admin\AdminDashboardRepository($conexion);
+        $resumenDashboard = $repositorioDashboard->obtenerResumen();
+        echo json_encode([
+            'status' => 'exito',
+            'resumen' => [
+                'ocupacion' => (int) $resumenDashboard['ocupacion'],
+                'habitaciones_ocupadas' => (int) $resumenDashboard['habitaciones_ocupadas'],
+                'total_habitaciones' => (int) $resumenDashboard['total_habitaciones'],
+                'check_ins_hoy' => (int) $resumenDashboard['check_ins_hoy'],
+                'ingresos_hoy' => number_format((float) $resumenDashboard['ingresos_hoy'], 0, ',', '.'),
+            ],
+            'eventos' => $repositorioDashboard->obtenerEventosRecientes(),
+        ], JSON_UNESCAPED_UNICODE);
+    } catch (\Throwable $e) {
+        \App\Logger::registrarLog('ERROR', 'No se pudo refrescar el dashboard del administrador', [
+            'id_usuario' => (int) $_SESSION['emp_auth']['id_usuario'],
+            'error' => $e->getMessage(),
+        ]);
+        http_response_code(500);
+        echo json_encode(['status' => 'error', 'mensaje' => 'No se pudo actualizar el dashboard'], JSON_UNESCAPED_UNICODE);
+    }
+    exit();
+}
+
 require_once 'componentes_ad/head.php';
+
+\App\Reembolso\ReembolsoRepository::asegurarEsquema($conexion);
+\App\Reserva\FinalizadorReservas::ejecutar($conexion);
+\App\Billing\FacturaHistorial::asegurarEsquema($conexion);
 
 $permisos_usuario = [];
 $rol_sesion = (int) $_SESSION['emp_auth']['rol_usuario'];
@@ -71,7 +117,7 @@ if ($stmt_permisos) {
 }
 
 if ($permisos_usuario === []) {
-    $permisos_usuario = ['dashboard.ver', 'reservas.ver', 'roles.ver', 'operaciones.ver', 'finanzas.ver', 'configuracion.ver', 'experiencias.ver', 'experiencias.gestionar', 'habitaciones.ver', 'habitaciones.gestionar', 'roomservice.ver', 'roomservice.gestionar'];
+    $permisos_usuario = ['dashboard.ver', 'reservas.ver', 'roles.ver', 'operaciones.ver', 'finanzas.ver', 'reembolsos.ver', 'reembolsos.gestionar', 'configuracion.ver', 'experiencias.ver', 'experiencias.gestionar', 'habitaciones.ver', 'habitaciones.gestionar', 'roomservice.ver', 'roomservice.gestionar'];
 }
 
 if (($_GET['reservas_fragmento'] ?? '') === '1') {
@@ -100,12 +146,15 @@ if (($_GET['reservas_fragmento'] ?? '') === '1') {
             <?php
             require_once 'secciones_ad/dashboard.php';
             require_once 'secciones_ad/reservas.php';
+            require_once 'secciones_ad/historial_reservas.php';
             require_once 'secciones_ad/roles.php';
             require_once 'secciones_ad/experiencias.php';
             require_once 'secciones_ad/room_service.php';
             require_once 'secciones_ad/habitaciones.php';
             require_once 'secciones_ad/operaciones.php';
             require_once 'secciones_ad/finanzas.php';
+            require_once 'secciones_ad/facturas.php';
+            require_once 'secciones_ad/reembolsos.php';
             require_once 'secciones_ad/panel_logs.php';
             ?>
         </div>
@@ -194,7 +243,7 @@ if (($_GET['reservas_fragmento'] ?? '') === '1') {
         const CSRF_TOKEN = <?php echo json_encode($csrfToken); ?>;
     </script>
 
- <script src="js_ad/admin.js?v=24" onerror="this.onerror=null; this.src='../../assets/js/admin.js?v=24';"></script>
+ <script src="js_ad/admin.js?v=31" onerror="this.onerror=null; this.src='../../assets/js/admin.js?v=31';"></script>
     <script src="js_ad/scroll_admin.js?v=1"></script>
 
 <?php if (!empty($_SESSION['emp_auth'])): ?>

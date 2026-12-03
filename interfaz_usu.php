@@ -10,11 +10,9 @@ require_once __DIR__ . '/configuracion/wompi.php';
 require_once __DIR__ . '/configuracion/capacidad_habitaciones.php';
 require_once __DIR__ . '/src/Usuario/PortalRepository.php';
 require_once __DIR__ . '/src/Usuario/PortalService.php';
-require_once __DIR__ . '/src/Reserva/RoomRateSettings.php';
 
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-$suplementoNinoAdicional = \App\Reserva\RoomRateSettings::additionalChildSupplement($conexion);
 $portalRepository = new \App\Usuario\PortalRepository();
 
 function e(string $value): string
@@ -225,6 +223,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     require __DIR__ . '/controladores/portal_huesped.php';
     exit;
 }
+\App\Reserva\FinalizadorReservas::ejecutar($conexion);
 $portalData = (new \App\Usuario\PortalService($portalRepository))->load($conexion, $_SESSION);
 $habitaciones = $portalData['habitaciones'];
 $experiencias = $portalData['experiencias'];
@@ -234,6 +233,28 @@ $usuarioAutenticado = $portalData['usuarioAutenticado'];
 $usuarioTieneReserva = $portalData['usuarioTieneReserva'];
 $reservasEstanciaExperiencia = $portalData['reservasEstanciaExperiencia'];
 $historialReservas = $portalData['historialReservas'];
+
+// Reembolsos: estado de las solicitudes y cotización de las reservas pagadas que aún se pueden reembolsar.
+$reembolsosPorReserva = [];
+$reservasConFactura = [];
+try {
+    $repoReembolsos = new \App\Reembolso\ReembolsoRepository($conexion);
+    if ($usuarioAutenticado && $historialReservas) {
+        $reembolsosPorReserva = $repoReembolsos->porReservasDelUsuario((int) $usuarioId);
+        $reservasConFactura = (new \App\Billing\FacturaHistorial($conexion))->reservasConFacturas(array_column($historialReservas, 'cod_res'), (int) $usuarioId);
+        foreach ($historialReservas as $i => $filaReserva) {
+            $estadoFila = mb_strtolower(trim((string) ($filaReserva['est_res'] ?? '')));
+            if (in_array($estadoFila, ['pendiente', 'confirmada'], true)) {
+                $cotizacion = $repoReembolsos->cotizar((int) $filaReserva['cod_res'], (int) $usuarioId);
+                $historialReservas[$i]['puede_reembolso'] = $cotizacion['elegible'] ? 1 : 0;
+                $historialReservas[$i]['reembolso_monto'] = $cotizacion['monto'];
+                $historialReservas[$i]['reembolso_pct'] = $cotizacion['porcentaje'];
+            }
+        }
+    }
+} catch (\Throwable $errorReembolsos) {
+    error_log('No se pudo cargar la información de reembolsos: ' . $errorReembolsos->getMessage());
+}
 $historialExperiencias = $portalData['historialExperiencias'];
 
 ?>
@@ -268,7 +289,10 @@ $historialExperiencias = $portalData['historialExperiencias'];
     <?php if ($recaptchaSiteKey !== ''): ?>
         <script src="https://www.google.com/recaptcha/api.js" async defer></script>
     <?php endif; ?>
-    <link rel="stylesheet" href="assets/css/interfaz_usu.css?v=15">
+    <link rel="stylesheet" href="assets/css/interfaz_usu.css?v=28">
+    <link rel="stylesheet" href="assets/css/animaciones_usu.css?v=2">
+    <?php include __DIR__ . '/includes/interface_head.php'; ?>
+    <script>if ("IntersectionObserver" in window && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("anim-ready");</script>
     <script>
         window.PORTAL_CONFIG = <?php echo json_encode([
             'wompiPublicKey' => WOMPI_PUBLIC_KEY,
@@ -278,6 +302,9 @@ $historialExperiencias = $portalData['historialExperiencias'];
             'scheduledExperiences' => array_values(array_map(
                 static fn(array $experience): array => [
                     'date' => (string) ($experience['fecha_agenda'] ?? ''),
+                    'time' => (string) ($experience['hora_agenda'] ?? ''),
+                    'reservationId' => (int) ($experience['cod_res_agenda'] ?? 0),
+                    'attendees' => count($experience['selecciones_personas'] ?? []),
                     'name' => (string) ($experience['actividad'] ?? ''),
                     'status' => (string) ($experience['estado_agenda'] ?? 'Pendiente'),
                 ],
@@ -286,12 +313,6 @@ $historialExperiencias = $portalData['historialExperiencias'];
                     static fn(array $experience): bool => mb_strtolower(trim((string) ($experience['estado_agenda'] ?? 'Pendiente'))) !== 'cancelada'
                 )
             )),
-            'roomPricing' => [
-                'standardOccupancy' => \App\Reserva\RoomRateCalculator::STANDARD_OCCUPANCY,
-                'additionalChildSupplement' => $suplementoNinoAdicional,
-                'freeChildMaxAge' => \App\Reserva\RoomRateCalculator::FREE_CHILD_MAX_AGE,
-                'maxChildAge' => \App\Reserva\RoomRateCalculator::MAX_CHILD_AGE,
-            ],
         ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
     </script>
 </head>
@@ -312,49 +333,72 @@ $historialExperiencias = $portalData['historialExperiencias'];
     </div>
 </div> 
 <body>
-    <nav class="site-nav fixed inset-x-0 top-0 z-50">
-        <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 md:px-6">
-            <a href="#inicio" class="flex items-center gap-3 text-white">
+    <header class="site-nav fixed inset-x-0 top-0 z-50">
+        <div class="portal-header mx-auto max-w-7xl px-4 py-3 md:px-6">
+            <a href="#inicio" data-portal-navigation="habitaciones" class="flex items-center gap-3 text-white">
                 <span class="logo">
-                <img src="assets/images/logo.jpeg" class="h-10 w-auto">
-                
+                    <img src="assets/images/logo.jpeg" class="h-10 w-auto" alt="">
                 </span>
                 <div>
-                    <p class="font-display text-2xl leading-none text-white">Hotel Aurora</p>
+                    <p class="font-display text-xl leading-none text-white md:text-2xl">Hotel Aurora</p>
                 </div>
             </a>
-          
-            <div class="hidden items-center gap-8 text-sm font-bold text-white/85 lg:flex">
-                <a href="#habitaciones" class="transition hover:text-white">Habitaciones</a>
-                <a href="#experiencias" class="transition hover:text-white">Experiencias</a>
-                <a href="#planner" class="transition hover:text-white">Agenda</a>
+            <nav class="portal-header__navigation<?php echo $usuarioAutenticado ? ' portal-header__navigation--authenticated' : ''; ?>" aria-label="Secciones del portal">
+                <button type="button" data-portal-navigation="habitaciones" aria-current="page" class="portal-header__link is-active">
+                    <span class="material-symbols-outlined" aria-hidden="true">bed</span>
+                    <span>Habitaciones</span>
+                </button>
+                <button type="button" data-portal-navigation="experiencias" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">local_activity</span>
+                    <span>Experiencias</span>
+                </button>
+                <button type="button" data-portal-navigation="hotel" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">hotel</span>
+                    <span>El hotel</span>
+                </button>
+                <button type="button" data-portal-navigation="contacto" class="portal-header__link">
+                    <span class="material-symbols-outlined" aria-hidden="true">mail</span>
+                    <span>Contacto</span>
+                </button>
                 <?php if ($usuarioAutenticado): ?>
-                    <a href="#room-service" class="transition hover:text-white">Room service</a>
+                    <button type="button" data-portal-navigation="roomservice" class="portal-header__link">
+                        <span class="material-symbols-outlined" aria-hidden="true">room_service</span>
+                        <span>Room service</span>
+                    </button>
+                    <button type="button" data-portal-navigation="reservas" class="portal-header__link">
+                        <span class="material-symbols-outlined" aria-hidden="true">event_note</span>
+                        <span>Historial de Reservas</span>
+                    </button>
                 <?php endif; ?>
-            </div>
+            </nav>
 
-            <div class="flex items-center gap-3">
+            <div class="portal-header__account flex items-center gap-3">
                 <?php include __DIR__ . "/includes/translate.php";?>
                 <?php if ($usuarioAutenticado): ?>
                     <span class="hidden rounded-full border border-white/12 bg-white/10 px-4 py-2 text-sm font-semibold text-white md:inline-flex">
                         Hola, <?php echo e($usuarioNombre); ?>
                     </span>
-                    <button id="logoutButton" type="button" class="hero-button secondary-button px-4 py-3 text-sm">
-                        Cerrar sesión
+                    <button id="logoutButton" type="button" aria-label="Cerrar sesión" class="hero-button secondary-button px-3 py-2 text-xs sm:px-4 sm:py-3 sm:text-sm">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">logout</span>
+                        <span class="hidden sm:inline">Cerrar sesión</span>
+                        <span class="sm:hidden">Salir</span>
                     </button>
                 <?php else: ?>
-                    <a href="interfaz/loggins/index_usu.php" class="hero-button secondary-button px-4 py-3 text-sm">
-                        Iniciar sesión
+                    <a href="interfaz/loggins/index_usu.php" aria-label="Iniciar sesión" class="portal-auth-link hero-button secondary-button">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">login</span>
+                        <span class="sm:hidden">Entrar</span>
+                        <span class="hidden sm:inline">Iniciar sesión</span>
                     </a>
-                    <a href="interfaz/loggins/index_usu.php?vista=registro" class="hero-button bg-white px-4 py-3 text-sm font-extrabold text-slate-900">
-                        Registrarse
+                    <a href="interfaz/loggins/index_usu.php?vista=registro" aria-label="Registrarse" class="portal-auth-link hero-button bg-white font-extrabold text-slate-900">
+                        <span class="material-symbols-outlined portal-auth-icon" aria-hidden="true">person_add</span>
+                        <span>Registrarse</span>
                     </a>
                 <?php endif; ?>
             </div>
         </div>
-    </nav>
+    </header>
 
-    <header id="inicio" class="hero-shell relative flex min-h-fit items-center px-4 pb-20 pt-36 md:px-6">
+    <header id="inicio" data-portal-panel="habitaciones" class="hero-shell relative flex min-h-fit items-center px-4 pb-20 pt-36 md:px-6">
         <div class="mx-auto grid w-full max-w-7xl gap-12 lg:grid-cols-[1.05fr_0.95fr] lg:items-end">
             <div class="reveal">
                 <p class="mb-5 inline-flex rounded-full border border-white/15 bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.24em] text-[#ffe3aa]">
@@ -370,7 +414,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
                     <a href="#bookingBar" class="hero-button primary-button inline-flex items-center gap-2 px-6 py-4 text-sm uppercase tracking-[0.18em]">
                         Reservar ahora
                     </a>
-                    <a href="#experiencias" class="hero-button secondary-button inline-flex items-center gap-2 px-6 py-4 text-sm">
+                    <a href="#experiencias" data-portal-navigation="experiencias" class="hero-button secondary-button inline-flex items-center gap-2 px-6 py-4 text-sm">
                         Explorar experiencias
                     </a>
                 </div>
@@ -394,7 +438,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
                             <button id="guestTrigger" type="button" class="flex h-full w-full items-center justify-between text-left">
                                 <span>
                                     <span class="booking-label">Huéspedes</span>
-                                    <span id="guestSummary" class="booking-value">2 adultos, 0 niños</span>
+                                    <span id="guestSummary" class="booking-value">2 adultos, 0 menores de edad</span>
                                 </span>
                                 <span class="material-symbols-outlined text-3xl text-[#17354f]">groups</span>
                             </button>
@@ -404,7 +448,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
                                     <div class="guest-row">
                                         <div>
                                             <p class="font-black text-[#17354f]">Adultos</p>
-                                            <p class="text-sm text-slate-500">Mayores de 12 años</p>
+                                            <p class="text-sm text-slate-500">Mayores de 17 años</p>
                                         </div>
                                         <div class="flex items-center gap-3">
                                             <button id="adultsMinus" type="button" class="guest-stepper">-</button>
@@ -415,8 +459,8 @@ $historialExperiencias = $portalData['historialExperiencias'];
 
                                     <div class="guest-row border-t border-slate-200">
                                         <div>
-                                            <p class="font-black text-[#17354f]">Niños</p>
-                                            <p class="text-sm text-slate-500">De 0 a 12 años</p>
+                                            <p class="font-black text-[#17354f]">Menores de edad</p>
+                                            <p class="text-sm text-slate-500">De 0 a 17 años · no cambia el precio</p>
                                         </div>
                                         <div class="flex items-center gap-3">
                                             <button id="childrenMinus" type="button" class="guest-stepper">-</button>
@@ -447,8 +491,8 @@ $historialExperiencias = $portalData['historialExperiencias'];
         </div>
     </header>
 
-    <main class="px-4 pb-20 md:px-6">
-        <section id="vista-resultados" class="mx-auto mt-8 max-w-7xl reveal">
+    <main class="portal-content px-4 pb-20 md:px-6">
+        <section id="vista-resultados" data-portal-panel="habitaciones" class="mx-auto mt-8 max-w-7xl reveal">
             <div id="habitaciones" class="glass-section rounded-[34px] px-6 py-8 md:px-8">
                 <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
                     <div>
@@ -489,7 +533,8 @@ $historialExperiencias = $portalData['historialExperiencias'];
                                 $tipoHab = (string) ($room['tipo_hab'] ?? $room['tipo'] ?? 'Habitación');
                                 $precioConfiguradoHab = (float) ($room['pre_hab'] ?? $room['precio_hab'] ?? $room['precio'] ?? 0);
                                 $precioHab = \App\Reserva\RoomRateCalculator::standardNightlyRate($tipoHab, $precioConfiguradoHab);
-                                $precioUnaPersona = isset($room['precio_una_persona']) ? (float) $room['precio_una_persona'] : null;
+                                $precioOriginal = isset($room['precio_original']) ? (float) $room['precio_original'] : null;
+                                $ofertaHasta = !empty($room['oferta_hasta']) ? (string) $room['oferta_hasta'] : null;
                                 $roomName = 'Habitación ' . $numHab . ' · ' . $tipoHab;
                                 $capacidadHab = capacidad_habitacion($tipoHab);
 
@@ -560,10 +605,15 @@ $historialExperiencias = $portalData['historialExperiencias'];
 
                                         <div class="mt-6 flex items-center justify-between gap-4">
                                             <div>
-                                                <p class="text-xs font-black uppercase tracking-[0.18em] text-white/60">Tarifa estándar</p>
-                                                <p class="mt-1 text-2xl font-black text-white">$<?php echo number_format($precioHab, 0, ',', '.'); ?></p>
-                                                <?php if ($precioUnaPersona !== null): ?>
-                                                    <p class="mt-1 text-xs font-bold text-emerald-200">1 persona: $<?php echo number_format($precioUnaPersona, 0, ',', '.'); ?> por noche</p>
+                                                <?php if ($precioOriginal !== null): ?>
+                                                    <p class="text-xs font-black uppercase tracking-[0.18em] text-emerald-200">Oferta</p>
+                                                    <p class="mt-1 text-2xl font-black text-white">$<?php echo number_format($precioHab, 0, ',', '.'); ?> <span class="text-sm font-bold text-white/50 line-through">$<?php echo number_format($precioOriginal, 0, ',', '.'); ?></span></p>
+                                                    <?php if ($ofertaHasta !== null): ?>
+                                                        <p class="mt-1 text-xs font-bold text-emerald-200">Hasta el <?php echo e(date('d/m/Y', strtotime($ofertaHasta))); ?></p>
+                                                    <?php endif; ?>
+                                                <?php else: ?>
+                                                    <p class="text-xs font-black uppercase tracking-[0.18em] text-white/60">Tarifa estándar</p>
+                                                    <p class="mt-1 text-2xl font-black text-white">$<?php echo number_format($precioHab, 0, ',', '.'); ?></p>
                                                 <?php endif; ?>
                                             </div>
                                            <button
@@ -573,11 +623,8 @@ $historialExperiencias = $portalData['historialExperiencias'];
     data-room-id="<?php echo (int) $codHab; ?>"
     data-room-name="<?php echo e($roomName); ?>"
     data-room-price="<?php echo $precioHab; ?>"
-    data-room-single-occupancy-price="<?php echo $precioUnaPersona === null ? '' : $precioUnaPersona; ?>"
     data-room-type="<?php echo e($tipoHab); ?>"
     data-room-max-people="<?php echo (int) $capacidadHab['personas']; ?>"
-    data-room-max-adults="<?php echo (int) $capacidadHab['adultos']; ?>"
-    data-room-max-children="<?php echo (int) $capacidadHab['ninos']; ?>"
 >
     <span data-room-add-label>Agregar</span>
 </button>
@@ -596,7 +643,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
             </div>
         </section>
 
-        <section id="experiencias" class="mx-auto mt-10 max-w-7xl reveal">
+        <section id="experiencias" data-portal-panel="experiencias" class="mx-auto mt-10 max-w-7xl reveal">
             <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <h2 class="section-title font-display text-3xl text-white">Experiencias</h2>
                 <button type="button" data-collapse-target="experienciasCatalogo" aria-controls="experienciasCatalogo" aria-expanded="true" data-collapse-hide="Ocultar experiencias" data-collapse-show="Mostrar experiencias" class="rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.12em] text-white transition hover:bg-white/20">Ocultar experiencias</button>
@@ -711,7 +758,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
             </div>
         </section>
 
-        <section id="planner" class="mx-auto mt-10 max-w-7xl reveal">
+        <section id="planner" data-portal-panel="experiencias" class="mx-auto mt-10 max-w-7xl reveal">
             <div class="glass-section grid gap-8 rounded-[34px] px-6 py-8 md:px-8 lg:grid-cols-[1fr_0.95fr]">
                 <div>
                     <p class="section-kicker text-xs font-black uppercase tracking-[0.22em]">Agenda tu estancia</p>
@@ -731,15 +778,15 @@ $historialExperiencias = $portalData['historialExperiencias'];
                     <div class="rounded-[28px] bg-white/12 p-6 shadow-[0_18px_40px_rgba(23,53,79,0.12)] backdrop-blur-xl">
                         <h3 class="text-xl font-black text-white">Haz tu reserva primero</h3>
                         <p class="muted-light mt-2 text-sm leading-6">Cuando tengas una reserva activa, podrás elegir la experiencia, las opciones por persona y el horario.</p>
-                        <a href="#habitaciones" class="hero-button primary-button mt-5 inline-flex px-5 py-3 text-sm font-bold">Ver habitaciones</a>
+                        <a href="#habitaciones" data-portal-navigation="habitaciones" class="hero-button primary-button mt-5 inline-flex px-5 py-3 text-sm font-bold">Ver habitaciones</a>
                     </div>
                 <?php else: ?>
                     <div class="rounded-[28px] bg-white/12 p-6 shadow-[0_18px_40px_rgba(23,53,79,0.12)] backdrop-blur-xl">
                         <h3 class="text-xl font-black text-white">Prepara algo especial</h3>
-                        <p class="muted-light mt-2 text-sm leading-6">Elige una experiencia de las opciones disponibles o solicita una propuesta personalizada.</p>
-                        <button id="openActivityModal" type="button" class="hero-button primary-button mt-5 w-full px-5 py-4 text-sm uppercase tracking-[0.18em]">
-                            Programar experiencia
-                        </button>
+                        <p class="muted-light mt-2 text-sm leading-6">Elige una experiencia de las opciones disponibles <strong>SEGÚN</strong> la fecha de tu reserva. Al pulsar “Elegir esta experiencia” en su tarjeta se abrirá el formulario para solicitarla.</p>
+                        <a href="#experiencias" id="goToExperiences" data-portal-navigation="experiencias" class="hero-button primary-button mt-5 inline-flex w-full items-center justify-center px-5 py-4 text-sm uppercase tracking-[0.18em]">
+                            Ver experiencias
+                        </a>
                     </div>
 
                     <dialog id="activityModal" class="activity-modal" aria-labelledby="activityModalTitle">
@@ -773,6 +820,7 @@ $historialExperiencias = $portalData['historialExperiencias'];
                                     <div class="md:col-span-2">
                                         <label class="mb-2 block text-xs font-black uppercase tracking-[0.16em] text-white/70" for="cantidadPersonasActividad">Personas</label>
                                         <input id="cantidadPersonasActividad" name="cantidad_personas" type="number" min="1" max="1" value="1" required disabled class="w-full rounded-2xl border-white/20 bg-white/90 text-slate-900 disabled:opacity-60">
+                                        <p id="resumenCupoExperiencia" class="mt-2 text-xs text-white/75" aria-live="polite"></p>
                                         <div id="opcionesPorPersona" class="mt-4 grid gap-3 sm:grid-cols-2"></div>
                                         <input id="participantesActividad" name="participantes" type="hidden">
                                         <p id="resumenPrecioExperiencia" class="mt-3 text-sm font-bold text-white/85" aria-live="polite">Elige las opciones por persona para consultar el precio.</p>
@@ -786,10 +834,12 @@ $historialExperiencias = $portalData['historialExperiencias'];
                                     </div>
 
                                     <div>
-                                        <p id="etiquetaHoraActividad" class="mb-2 block text-xs font-black uppercase tracking-[0.16em] text-white/70">Horario publicado</p>
-                                        <input id="horaActividad" name="hora" type="hidden">
-                                        <div id="listaHorasActividad" class="experience-time-list mt-2 rounded-2xl border border-white/20 bg-white/90 p-3 text-sm text-slate-700" role="status" aria-labelledby="etiquetaHoraActividad">
-                                            <p>Primero elige una experiencia y un día.</p>
+                                        <label id="etiquetaHoraActividad" class="mb-2 block text-xs font-black uppercase tracking-[0.16em] text-white/70" for="horaActividad">Horario disponible</label>
+                                        <select id="horaActividad" name="hora" required disabled class="w-full rounded-2xl border-white/20 bg-white/90 text-slate-900 disabled:opacity-60">
+                                            <option value="">Primero elige una experiencia y un día</option>
+                                        </select>
+                                        <div id="listaHorasActividad" class="mt-2 rounded-2xl border border-white/20 bg-white/90 p-3 text-sm text-slate-700" role="status" aria-labelledby="etiquetaHoraActividad">
+                                            Elige la hora específica a la que deseas asistir.
                                         </div>
                                     </div>
                                     <p id="experienceAvailabilitySummary" class="md:col-span-2 rounded-xl border border-emerald-300/20 bg-emerald-950/30 px-4 py-3 text-sm leading-6 text-emerald-100" aria-live="polite"></p>
@@ -805,14 +855,45 @@ $historialExperiencias = $portalData['historialExperiencias'];
             </div>
         </section>
 
+        <section id="hotel" data-portal-panel="hotel" class="mx-auto mt-10 max-w-7xl scroll-mt-24 reveal">
+            <div class="grid gap-8 border border-white/15 bg-slate-950/60 p-6 text-white shadow-[0_20px_60px_rgba(15,23,42,0.2)] md:grid-cols-[0.9fr_1.1fr] md:p-10">
+                <div class="flex flex-col items-start justify-center">
+                    <p class="text-xs font-black uppercase tracking-[0.22em] text-emerald-300">Hotel Aurora</p>
+                    <h2 class="mt-3 font-display text-3xl font-bold leading-tight md:text-4xl">Hospitalidad frente al mar, para disfrutar sin prisas.</h2>
+                    <p class="mt-4 max-w-xl text-sm leading-7 text-white/75">Somos un hotel boutique pensado para quienes buscan calma, atención cercana y una estadía sencilla de planear, desde elegir una habitación hasta descubrir nuevas experiencias.</p>
+                    <a href="interfaz/institucional/quienes_somos.php" class="hero-button secondary-button mt-6 inline-flex min-h-11 items-center gap-2 px-4 py-3 text-sm">
+                        <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+                        <span>Conoce nuestra propuesta</span>
+                    </a>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <article class="border border-white/10 bg-white/5 p-5">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">support_agent</span>
+                        <h3 class="mt-3 font-bold text-white">Atención cercana</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Acompañamiento personalizado en cada etapa de tu estadía.</p>
+                    </article>
+                    <article class="border border-white/10 bg-white/5 p-5">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">event_available</span>
+                        <h3 class="mt-3 font-bold text-white">Reserva clara</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Planea tu visita con información de habitaciones y experiencias en un solo lugar.</p>
+                    </article>
+                    <article class="border border-white/10 bg-white/5 p-5 sm:col-span-2">
+                        <span class="material-symbols-outlined text-2xl text-emerald-300" aria-hidden="true">waves</span>
+                        <h3 class="mt-3 font-bold text-white">Calma costera</h3>
+                        <p class="mt-2 text-sm leading-6 text-white/65">Un entorno frente al mar pensado para descansar y disfrutar con tranquilidad.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+
         <?php if ($usuarioAutenticado): ?>
-<section id="room-service" class="mx-auto mt-10 max-w-7xl scroll-mt-24 reveal">
+<section id="room-service" data-portal-panel="roomservice" class="mx-auto mt-10 max-w-7xl scroll-mt-24 reveal">
     <div class="rounded-[34px] border-8 border-slate-300/30 bg-transparent px-6 py-8 text-white shadow-[0_20px_60px_rgba(15,23,42,0.15)] md:px-12">
         <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
             <div>
                 <p class="text-xs font-black uppercase tracking-[0.22em] text-emerald-300">Room service</p>
                 <h2 class="mt-2 text-3xl font-black text-white">Pide a tu habitación</h2>
-                <p class="mt-2 max-w-2xl text-sm text-white/70">Comidas y objetos para tu estancia, directo a tu puerta. Tu pedido llega en aproximadamente <span id="rsEta">5</span> minutos y puedes cancelarlo durante los primeros <span id="rsVentana">3</span>.</p>
+                <p class="mt-2 max-w-2xl text-sm text-white/70">Comidas y objetos para tu estancia, directo a tu puerta. Puedes cancelar tu pedido dentro de los próximos 3 minutos.</p>
             </div>
         </div>
 
@@ -856,15 +937,18 @@ $historialExperiencias = $portalData['historialExperiencias'];
                 <h3 class="text-xl font-black text-white">Mis pedidos de room service</h3>
                 <button type="button" data-collapse-target="rsPedidos" aria-controls="rsPedidos" aria-expanded="true" data-collapse-hide="Ocultar historial" data-collapse-show="Mostrar historial" class="rounded-full border border-white/25 bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.12em] text-white transition hover:bg-white/20">Ocultar historial</button>
             </div>
+            <label for="rsBuscarPedidos" class="sr-only">Buscar en mis pedidos de room service</label>
+            <input id="rsBuscarPedidos" type="search" placeholder="Buscar por pedido, producto, habitación o estado…" class="mt-4 w-full rounded-xl border-0 bg-white px-4 py-3 text-sm text-slate-800 placeholder:text-slate-500 focus:ring-2 focus:ring-emerald-300">
             <div id="rsPedidos" class="mt-4 space-y-3"></div>
+            <p id="rsPedidosSinResultados" class="mt-4 hidden rounded-2xl border border-dashed border-white/20 p-6 text-center text-sm text-white/60" role="status">No hay pedidos que coincidan con tu búsqueda.</p>
         </div>
     </div>
 </section>
 <button id="rsIrCarrito" type="button" class="fixed bottom-6 right-6 z-[70] hidden items-center gap-2 rounded-full bg-emerald-400 px-5 py-3 text-sm font-black text-emerald-950 shadow-2xl lg:!hidden">
     <span class="material-symbols-outlined">shopping_cart</span> <span id="rsIrCarritoTexto">Ver pedido</span>
 </button>
-<script src="assets/js/room_service_usu.js?v=1" defer></script>
-<section id="historial" class="mx-auto mt-10 max-w-7xl reveal">
+<script src="assets/js/room_service_usu.js?v=4" defer></script>
+<section id="historial" data-portal-panel="reservas" class="mx-auto mt-10 max-w-7xl reveal">
     <div class="rounded-[34px] bg-transparent border-8 border-slate-300/30 px-6 py-8 text-white shadow-[0_20px_60px_rgba(15,23,42,0.15)] md:px-20">
         
         <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
@@ -881,6 +965,8 @@ $historialExperiencias = $portalData['historialExperiencias'];
         </div>
 
         <div id="reservasHistorialContenido">
+        <label for="buscarReservasHistorial" class="sr-only">Buscar en mis reservas realizadas</label>
+        <input id="buscarReservasHistorial" type="search" data-history-search data-history-target="reservasHistorialContenido" data-history-empty="reservasSinResultados" placeholder="Buscar por número, habitación, fecha o estado…" class="mb-4 w-full rounded-xl border-0 bg-white px-4 py-3 text-sm text-slate-800 placeholder:text-slate-500 focus:ring-2 focus:ring-emerald-300">
         <?php if (empty($historialReservas)): ?>
             <div class="rounded-[28px] border border-dashed border-slate-300 bg-slate-100 px-6 py-10 text-center">
                 <span class="material-symbols-outlined text-4xl text-emerald-700">travel_explore</span>
@@ -919,46 +1005,25 @@ $historialExperiencias = $portalData['historialExperiencias'];
                                     </span>
                                 </td>
                                 <td class="px-4 py-4">
-<?php 
-// 1. Calculamos el tiempo restante usando la fecha de entrada (fec_ent_res)
-$fechaHoraReserva = strtotime($reserva['fec_ent_res'] ?? 'now'); 
-$ahora = time();
-$faltanSegundos = $fechaHoraReserva - $ahora;
-$limite24Horas = 86400; // 24 horas exactas en segundos
-
-// 2. Validamos el estado (pendiente o confirmada)
-$estadoReserva = mb_strtolower((string) ($reserva['est_res'] ?? ''));
-$esEstadoValido = in_array($estadoReserva, ['pendiente', 'confirmada'], true);
-
-// 3. Evaluamos si faltan más de 24 horas
-$puedeCancelar24h = ($faltanSegundos >= $limite24Horas);
-?>
-
-<?php if ($esEstadoValido && $puedeCancelar24h): ?>
-    <!-- Botón activo para cancelar (sin data-segundos-cancelacion para que JS lo ignore) -->
-    <button type="button" 
-            data-cancelar-reserva="<?php echo (int) $reserva['cod_res']; ?>" 
-            class="whitespace-nowrap rounded-lg border border-rose-300/50 px-3 py-2 text-xs font-bold text-rose-100 transition hover:bg-rose-500/20">
-        Cancelar reserva
-    </button>
-<?php elseif ($esEstadoValido && !$puedeCancelar24h): ?>
-    <!-- Mensaje cuando faltan menos de 24 horas -->
-    <span class="whitespace-nowrap text-xs text-white/50">Plazo vencido (menos de 24h)</span>
-<?php else: ?>
-    <!-- Mensaje para otros estados -->
-    <span class="text-xs text-white/50">Plazo vencido (menos de 24h)</span>
-<?php endif; ?>
+                                    <?php if ((int) ($reserva['puede_cancelar'] ?? 0) === 1): ?>
+                                        <button type="button" data-cancelar-reserva="<?php echo (int) $reserva['cod_res']; ?>" data-segundos-cancelacion="<?php echo (int) ($reserva['segundos_cancelacion'] ?? 0); ?>" class="whitespace-nowrap rounded-lg border border-rose-300/50 px-3 py-2 text-xs font-bold text-rose-100 transition hover:bg-rose-500/20">Cancelar (10 min)</button>
+                                    <?php elseif (in_array(mb_strtolower((string) ($reserva['est_res'] ?? '')), ['pendiente', 'confirmada'], true)): ?>
+                                        <span class="whitespace-nowrap text-xs text-white/50">Plazo vencido</span>
+                                    <?php else: ?>
+                                        <span class="text-xs text-white/50">No disponible</span>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                 </table>
             </div>
+            <p id="reservasSinResultados" class="hidden rounded-2xl border border-dashed border-white/20 p-6 text-center text-sm text-white/60" role="status">No hay reservas que coincidan con tu búsqueda.</p>
         <?php endif; ?>
         </div>
     </div>
 </section>
-<section id="historial-experiencias" class="mx-auto mt-8 max-w-7xl reveal">
+<section id="historial-experiencias" data-portal-panel="experiencias" class="mx-auto mt-8 max-w-7xl reveal">
     <div class="rounded-[34px] border-8 border-slate-300/30 bg-transparent px-6 py-8 text-white shadow-[0_20px_60px_rgba(15,23,42,0.15)] md:px-20">
         <div class="mb-6 flex items-center justify-between gap-4">
             <div>
@@ -974,6 +1039,8 @@ $puedeCancelar24h = ($faltanSegundos >= $limite24Horas);
         </div>
 
         <div id="experienciasHistorialContenido">
+        <label for="buscarExperienciasHistorial" class="sr-only">Buscar en mis experiencias programadas</label>
+        <input id="buscarExperienciasHistorial" type="search" data-history-search data-history-target="experienciasHistorialContenido" data-history-empty="experienciasSinResultados" placeholder="Buscar por experiencia, opción, fecha, hora o estado…" class="mb-4 w-full rounded-xl border-0 bg-white px-4 py-3 text-sm text-slate-800 placeholder:text-slate-500 focus:ring-2 focus:ring-emerald-300">
         <?php if ($historialExperiencias === []): ?>
             <div class="rounded-[28px] border border-dashed border-slate-300 bg-slate-100 px-6 py-10 text-center">
                 <span class="material-symbols-outlined text-4xl text-emerald-700">event_note</span>
@@ -1059,6 +1126,7 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                     </tbody>
                 </table>
             </div>
+            <p id="experienciasSinResultados" class="hidden rounded-2xl border border-dashed border-white/20 p-6 text-center text-sm text-white/60" role="status">No hay experiencias que coincidan con tu búsqueda.</p>
         <?php endif; ?>
         </div>
     </div>
@@ -1066,7 +1134,7 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
 <?php endif; ?>
     </main>
 
-    <footer class="px-4 pt-14 pb-8 md:px-6 text-sm" style="background: rgba(9, 14, 26, 0.55); border-top: 1px solid rgba(255,255,255,0.1);">
+    <footer id="contacto" data-portal-panel="contacto" class="scroll-mt-24 px-4 pt-14 pb-8 md:px-6 text-sm" style="background: rgba(9, 14, 26, 0.55); border-top: 1px solid rgba(255,255,255,0.1);">
         <div class="max-w-6xl mx-auto grid grid-cols-2 gap-x-6 gap-y-10 md:grid-cols-4">
 
             <div>
@@ -1166,15 +1234,16 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
         <div class="flex min-h-full w-full items-center justify-center">
             <div class="booking-modal-scroll glass-card w-full max-w-5xl overflow-x-hidden rounded-[32px]">
                 <div class="grid lg:grid-cols-[1.05fr_0.95fr]">
-                    <aside class="bg-[#17354f] px-7 py-8 text-white">
+                    <aside class="bg-[#03271b] px-7 py-8 text-white">
                         <p class="text-[11px] font-black uppercase tracking-[0.24em] text-white/60">Confirmación y Cobro</p>
-                        <h3 id="modalRoomName" class="mt-2 text-3xl font-black">Habitación seleccionada</h3>
-                        <p class="mt-3 max-w-md text-white/74">Revisa el desglose financiero y confirma tu transacción.</p>
+                        <h3 class="mt-2 text-3xl font-black">Detalle de Reserva</h3>
+                        <h4 id="modalRoomName" class="mt-2 text-xl font-black">Habitación seleccionada</h4>
+                        <p class="mt-2 max-w-md text-white/74">Revisa el desglose financiero y confirma tu transacción.</p>
 
                         <div class="mt-6 space-y-4 rounded-[28px] border border-white/10 bg-white/6 p-5">
                             <div><p class="text-[10px] font-black uppercase tracking-[0.18em] text-white/50">Check-in</p><p id="modalCheckin" class="mt-1 text-lg font-black">-</p></div>
                             <div><p class="text-[10px] font-black uppercase tracking-[0.18em] text-white/50">Check-out</p><p id="modalCheckout" class="mt-1 text-lg font-black">-</p></div>
-                            <div><p class="text-[10px] font-black uppercase tracking-[0.18em] text-white/50">Huéspedes</p><p id="modalGuests" class="mt-1 text-lg font-black">2 adultos, 0 niños</p></div>
+                            <div><p class="text-[10px] font-black uppercase tracking-[0.18em] text-white/50">Huéspedes</p><p id="modalGuests" class="mt-1 text-lg font-black">2 adultos, 0 menores de edad</p></div>
                         </div>
 
                         <div id="modalRoomGuests" class="mt-6 hidden rounded-[28px] border border-white/10 bg-white/6 p-5">
@@ -1182,12 +1251,6 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                             <div id="modalRoomGuestsList" class="mt-3 space-y-3"></div>
                             <p id="modalRoomGuestsHint" class="mt-3 text-xs font-bold leading-5 text-white/70" role="status"></p>
                         </div>
-                        <div id="modalSingleRoomChildAges" class="mt-6 hidden rounded-[28px] border border-white/10 bg-white/6 p-5">
-                            <p class="text-[10px] font-black uppercase tracking-[0.18em] text-white/70">Edad de los niños</p>
-                            <div id="modalSingleRoomChildAgesList" class="mt-3 grid gap-3 sm:grid-cols-2"></div>
-                            <p class="mt-3 text-xs leading-5 text-white/60">La tarifa estándar cubre hasta 4 huéspedes (máximo 3 en habitaciones sencillas). Los niños de 0 a 2 años no tienen costo; los de 3 a 12 años suman $<?php echo number_format($suplementoNinoAdicional, 0, ',', '.'); ?> por noche al superar los 4 huéspedes incluidos. El IVA del 19% se suma al total.</p>
-                        </div>
-
                         <fieldset class="mt-6 rounded-[28px] border border-white/10 bg-white/6 p-5">
                             <legend class="px-2 text-[10px] font-black uppercase tracking-[0.18em] text-white/70">Titular del hospedaje</legend>
                             <p class="mb-3 text-sm font-bold text-white">¿El hospedaje estará a tu nombre?</p>
@@ -1208,7 +1271,6 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                         </fieldset>
 
                         <div class="mt-6 border-t border-white/10 pt-4 space-y-2">
-                            <p class="text-xs leading-5 text-white/55">La tarifa estándar cubre hasta 4 huéspedes (máximo 3 en habitaciones sencillas). Los niños de 0 a 2 años no tienen costo; los de 3 a 12 años suman $<?php echo number_format($suplementoNinoAdicional, 0, ',', '.'); ?> por noche al superar los 4 huéspedes incluidos. Se adiciona IVA del 19%.</p>
                             <div class="flex justify-between text-sm text-white/70">
                                 <span>Tarifa según ocupación/noche:</span>
                                 <span id="modalNightlyRate">$0</span>
@@ -1232,11 +1294,11 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                         </div>
                     </aside>
 
-                    <section class="bg-white/88 px-7 py-8 backdrop-blur-lg">
+                    <section class="bg-white px-7 py-8">
                         <div class="flex items-start justify-between gap-4">
                             <div>
                                 <p class="text-xs font-black uppercase tracking-[0.18em] text-black-300">Proceso de Cobro</p>
-                                <h4 class="mt-2 text-3xl font-black text-[#17354f]">Detalles de Pago</h4>
+                                <h4 class="mt-2 text-3xl font-black text-[#03271b]">Detalles de Pago</h4>
                             </div>
                             <button 
                                 id="closeBookingModal" 
@@ -1251,11 +1313,11 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                         <div class="mt-6">
                             <label class="mb-2 block text-xs font-black uppercase tracking-[0.16em] text-black-400">Modalidad de Cobro</label>
                             <div class="grid grid-cols-2 gap-3">
-                                <button type="button" class="payment-option is-active rounded-xl border border-slate-300 p-3 text-left transition hover:border-[#000000]" data-pago-tipo="100">
+                                <button type="button" class="payment-option is-active rounded-xl border border-slate-300 p-3 text-left" data-pago-tipo="100">
                                     <p class="text-xs font-black uppercase text-[#000000]">Pago Total (100%)</p>
                                     <p class="text-xs text-black-500">Liquida el valor completo ahora</p>
                                 </button>
-                                <button type="button" class="payment-option rounded-xl border border-slate-300 p-3 text-left transition hover:border-[#000000]" data-pago-tipo="50">
+                                <button type="button" class="payment-option rounded-xl border border-slate-300 p-3 text-left" data-pago-tipo="50">
                                     <p class="text-xs font-black uppercase text-[#000000]">Abono inicial (50%)</p>
                                     <p class="text-xs text-black">Paga el resto en recepción</p>
                                 </button>
@@ -1265,15 +1327,16 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                         <div class="mt-6">
                             <p class=" mb-3 text-[10px] font-black uppercase tracking-[0.18em] text-black-300">Método de pago</p>
                             <div class="grid gap-3 md:grid-cols-3">
-                                <button type="button" class="payment-chip px-3 py-3 text-xs font-black text-[#17354f]" data-payment="Transferencia">Transferencia / PSE · Wompi</button>
-                                <button type="button" class="payment-chip px-3 py-3 text-xs font-black text-[#17354f]" data-payment="Recepción">Pago en Recepción</button>
+                                <button type="button" class="payment-chip px-3 py-3 text-xs font-black text-[#03271b]" data-payment="Transferencia">Transferencia / PSE · Wompi</button>
+                                <button type="button" class="payment-chip px-3 py-3 text-xs font-black text-[#03271b]" data-payment="TarjetaSim">Tarjeta crédito / débito (simulada)</button>
+                                <button type="button" class="payment-chip px-3 py-3 text-xs font-black text-[#03271b]" data-payment="TransferenciaSim">Transferencia bancaria (simulada)</button>
                             </div>
                         </div>
 
                         <div id="paymentFormContainer" class="mt-5 rounded-2xl bg-slate-100 p-4 border border-slate-200">
-                            <div class="mb-4 flex items-center gap-2 text-xs font-black uppercase tracking-[0.12em] text-[#17354f]">
+                            <div class="mb-4 flex items-center gap-2 text-xs font-black uppercase tracking-[0.12em] text-[#03271b]">
                                 <span class="material-symbols-outlined text-[18px]">verified_user</span>
-                                Pago seguro procesado por Wompi
+                                <span id="paymentFormTitulo">Pago seguro procesado por Wompi</span>
                             </div>
                             <div id="cardFields" class="grid gap-3">
                                 <div>
@@ -1295,6 +1358,42 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
                                 <p class="font-bold text-slate-800 mb-1">Datos bancarios para consignación:</p>
                                 <p>Cuenta de Ahorros: <strong>123-456789-00</strong></p>
                                 <p>Titular: <strong>Hotel Aurora S.A.S</strong></p>
+                            </div>
+                            <div id="simCardFields" class="hidden">
+                                <div class="grid gap-3">
+                                    <p class="rounded-lg bg-amber-50 p-2 text-[11px] font-bold text-amber-800">Pago simulado de pruebas: no uses tarjetas reales ni se cobra dinero. Se aprueba <b>4242 4242 4242 4242</b> (fecha futura y CVC de 3 dígitos). Se rechaza <b>4000 0000 0000 0002</b>.</p>
+                                    <div>
+                                        <label class="block text-[10px] font-black uppercase tracking-[0.14em] text-slate-500" for="simCardName">Titular de la tarjeta</label>
+                                        <input id="simCardName" type="text" maxlength="60" autocomplete="off" placeholder="Como aparece en la tarjeta" class="w-full rounded-xl border-slate-300 bg-white text-sm">
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-black uppercase tracking-[0.14em] text-slate-500" for="simCardNumber">Número de tarjeta</label>
+                                        <input id="simCardNumber" type="text" inputmode="numeric" maxlength="23" autocomplete="off" placeholder="0000 0000 0000 0000" class="w-full rounded-xl border-slate-300 bg-white text-sm">
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label class="block text-[10px] font-black uppercase tracking-[0.14em] text-slate-500" for="simCardExpiry">Expiración</label>
+                                            <input id="simCardExpiry" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="MM/AA" class="w-full rounded-xl border-slate-300 bg-white text-sm">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[10px] font-black uppercase tracking-[0.14em] text-slate-500" for="simCardCvc">CVC / CVV</label>
+                                            <input id="simCardCvc" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="123" class="w-full rounded-xl border-slate-300 bg-white text-sm">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div id="simTransferFields" class="hidden">
+                                <div class="grid gap-3">
+                                    <p class="rounded-lg bg-amber-50 p-2 text-[11px] font-bold text-amber-800">Transferencia simulada de pruebas: no se mueve dinero real. Elige "Banco de prueba (rechaza)" para ver un pago rechazado.</p>
+                                    <div>
+                                        <label class="block text-[10px] font-black uppercase tracking-[0.14em] text-slate-500" for="simBanco">Banco</label>
+                                        <select id="simBanco" class="w-full rounded-xl border-slate-300 bg-white text-sm">
+                                            <?php foreach (\App\Pago\PagoSimulado::BANCOS as $bancoSimulado): ?>
+                                                <option value="<?php echo e($bancoSimulado); ?>"><?php echo e($bancoSimulado); ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -1318,7 +1417,29 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
         </div>
     </div>
 
-    <script src="assets/js/interfaz_usu.js?v=22"></script>
+    <div id="modalConfirmacionUsuario" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-md z-[100] flex items-center justify-center p-4 transition-all" aria-hidden="true">
+        <div id="cajaConfirmacionUsuario" role="dialog" aria-modal="true" aria-labelledby="tituloConfirmacionUsuario" aria-describedby="mensajeConfirmacionUsuario" tabindex="-1" class="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden transform transition-all scale-95 opacity-0">
+            <div class="p-8 text-center">
+                <div class="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4">
+                    <span id="iconoConfirmacionUsuario" class="material-symbols-outlined text-4xl">warning</span>
+                </div>
+                <h4 id="tituloConfirmacionUsuario" class="text-xl font-black text-slate-800 mb-2"></h4>
+                <p id="mensajeConfirmacionUsuario" class="text-sm text-slate-500"></p>
+            </div>
+            <div class="flex border-t border-slate-100">
+                <button id="cancelarAccionUsuario" type="button" class="flex-1 px-6 py-4 text-sm font-bold text-slate-400 hover:bg-slate-50 transition-colors border-r border-slate-100">
+                    Volver
+                </button>
+                <button id="confirmarAccionUsuario" type="button" class="flex-1 px-6 py-4 text-sm font-black text-red-500 hover:bg-red-50 transition-colors">
+                    Confirmar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="assets/js/animaciones_usu.js?v=2"></script>
+    <script src="assets/js/factura_visor.js?v=1"></script>
+    <script src="assets/js/interfaz_usu.js?v=38"></script>
     <?php require_once 'includes/banner_cookies.php'; ?>
     <?php
     $privacyPolicyCookiesUrl = 'interfaz/legal/politica_cookies.php';

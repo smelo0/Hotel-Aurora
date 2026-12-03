@@ -8,9 +8,11 @@ require_once '../configuracion/wompi.php';
 require_once '../configuracion/permiso.php';
 require_once __DIR__ . '/../src/Billing/BillingRegistrar.php';
 require_once __DIR__ . '/../src/Database/ReceptionGuestSchemaMigrator.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 require_once __DIR__ . '/../configuracion/capacidad_habitaciones.php';
+require_once __DIR__ . '/../src/Reserva/RoomRateCalculator.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateSchemaMigrator.php';
-require_once __DIR__ . '/../src/Reserva/RoomRateSettings.php';
 /**@var mysqli $conexion */
 \App\Billing\BillingRegistrar::asegurarEsquema($conexion);
 
@@ -25,7 +27,9 @@ if (!isset($_SESSION['user_auth'])) {
 }
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+\App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 \App\Reserva\RoomRateSchemaMigrator::ensure($conexion);
+\App\Reserva\RoomRateSchemaMigrator::ensureOffers($conexion);
 
 function jsonResponse(int $statusCode, array $payload): never
 {
@@ -47,34 +51,6 @@ function parseDateOnly(string $value): ?DateTimeImmutable
     }
 
     return $date;
-}
-
-function parseChildAges(mixed $value): ?array
-{
-    if (is_string($value)) {
-        if (trim($value) === '') {
-            $value = [];
-        } else {
-            $value = json_decode($value, true);
-        }
-    }
-    if (!is_array($value)) {
-        return null;
-    }
-
-    $ages = [];
-    foreach ($value as $age) {
-        if (!is_scalar($age) || filter_var((string) $age, FILTER_VALIDATE_INT) === false) {
-            return null;
-        }
-        $age = (int) $age;
-        if ($age < 0 || $age > \App\Reserva\RoomRateCalculator::MAX_CHILD_AGE) {
-            return null;
-        }
-        $ages[] = $age;
-    }
-
-    return $ages;
 }
 
 function normalizarMetodoPago(string $metodo): string
@@ -117,40 +93,84 @@ $tipoHuesped = trim((string) ($_POST['tipo_huesped'] ?? ''));
 $fechaIn = trim((string) ($_POST['fecha_in'] ?? ''));
 $fechaOut = trim((string) ($_POST['fecha_out'] ?? ''));
 $notasReserva = trim((string) ($_POST['notas_reserva'] ?? ''));
-$cantidadAdultos = max(1, (int) ($_POST['cant_adultos'] ?? 1));
-$cantidadNinos = max(0, (int) ($_POST['cant_ninos'] ?? 0));
-$edadesNinos = parseChildAges($_POST['edades_ninos'] ?? []);
+// Adultos y niños se guardan por separado solo como dato informativo: el límite por habitación
+// y el precio dependen únicamente del total de personas (adultos + niños).
+if (isset($_POST['cant_adultos']) || isset($_POST['cant_ninos'])) {
+    $cantidadAdultos = max(1, (int) ($_POST['cant_adultos'] ?? 1));
+    $cantidadNinos = max(0, (int) ($_POST['cant_ninos'] ?? 0));
+} else {
+    $cantidadAdultos = max(1, (int) ($_POST['cant_personas'] ?? 1));
+    $cantidadNinos = 0;
+}
+$cantidadPersonas = $cantidadAdultos + $cantidadNinos;
 
-// Distribución de huéspedes por habitación (portal del huésped con varias habitaciones):
-// JSON [{"id": 12, "adultos": 2, "ninos": 1, "edades_ninos": [7]}, ...].
+// Distribución del portal: cada habitación incluye adultos, niños y sus edades, además del total.
 $distribucionHuespedes = null;
+$distribucionDetallada = false;
+$adultosDistribuidos = 0;
+$ninosDistribuidos = 0;
 $distribucionRaw = $_POST['huespedes_por_habitacion'] ?? '';
 if (is_string($distribucionRaw) && trim($distribucionRaw) !== '') {
     $distribucionJson = json_decode($distribucionRaw, true);
     if (!is_array($distribucionJson)) {
-        jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de huéspedes por habitación no es válida.']);
+        jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de personas por habitación no es válida.']);
     }
     $distribucionHuespedes = [];
     foreach ($distribucionJson as $filaDistribucion) {
         if (!is_array($filaDistribucion)) {
-            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de huéspedes por habitación no es válida.']);
+            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de personas por habitación no es válida.']);
         }
         $idDistribucion = (int) ($filaDistribucion['id'] ?? 0);
         if ($idDistribucion < 1 || isset($distribucionHuespedes[$idDistribucion])) {
-            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de huéspedes por habitación no es válida.']);
+            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de personas por habitación no es válida.']);
         }
-        $edadesDistribucion = parseChildAges($filaDistribucion['edades_ninos'] ?? []);
-        if ($edadesDistribucion === null || count($edadesDistribucion) !== max(0, (int) ($filaDistribucion['ninos'] ?? 0))) {
-            jsonResponse(422, ['status' => 'error', 'mensaje' => 'Indica la edad de cada niño para calcular la tarifa correcta.']);
+        $personasDistribuidas = max(0, (int) ($filaDistribucion['personas'] ?? ((int) ($filaDistribucion['adultos'] ?? 0) + (int) ($filaDistribucion['ninos'] ?? 0))));
+        $registroDistribucion = ['personas' => $personasDistribuidas];
+        $tieneDesglose = array_key_exists('adultos', $filaDistribucion)
+            || array_key_exists('ninos', $filaDistribucion)
+            || array_key_exists('edades_ninos', $filaDistribucion);
+        if ($tieneDesglose) {
+            $adultos = $filaDistribucion['adultos'] ?? null;
+            $ninos = $filaDistribucion['ninos'] ?? null;
+            $personas = $filaDistribucion['personas'] ?? null;
+            $edadesNinos = $filaDistribucion['edades_ninos'] ?? null;
+            if (
+                !is_int($adultos) || $adultos < 1
+                || !is_int($ninos) || $ninos < 0
+                || !is_int($personas) || $personas !== $adultos + $ninos
+                || !is_array($edadesNinos) || count($edadesNinos) !== $ninos
+            ) {
+                jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de adultos y menores de edad por habitación no es válida.']);
+            }
+            $edadesValidadas = [];
+            foreach ($edadesNinos as $edad) {
+                if (!is_int($edad) || $edad < 0 || $edad > 17) {
+                    jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona una edad válida para cada menor de edad.']);
+                }
+                $edadesValidadas[] = $edad;
+            }
+            $registroDistribucion['adultos'] = $adultos;
+            $registroDistribucion['ninos'] = $ninos;
+            $registroDistribucion['edades_ninos'] = $edadesValidadas;
+            $distribucionDetallada = true;
+            $adultosDistribuidos += $adultos;
+            $ninosDistribuidos += $ninos;
         }
-        $distribucionHuespedes[$idDistribucion] = [
-            'adultos' => max(0, (int) ($filaDistribucion['adultos'] ?? 0)),
-            'ninos' => max(0, (int) ($filaDistribucion['ninos'] ?? 0)),
-            'edades_ninos' => $edadesDistribucion,
-        ];
+        $distribucionHuespedes[$idDistribucion] = $registroDistribucion;
     }
-} elseif ($edadesNinos === null || count($edadesNinos) !== $cantidadNinos) {
-    jsonResponse(422, ['status' => 'error', 'mensaje' => 'Indica la edad de cada niño para calcular la tarifa correcta.']);
+    if ($distribucionDetallada) {
+        if (count($distribucionHuespedes) !== count($distribucionJson)) {
+            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de personas por habitación no es válida.']);
+        }
+        foreach ($distribucionHuespedes as $registroDistribucion) {
+            if (!array_key_exists('adultos', $registroDistribucion)) {
+                jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución de adultos y menores de edad por habitación no es válida.']);
+            }
+        }
+        if ($adultosDistribuidos !== $cantidadAdultos || $ninosDistribuidos !== $cantidadNinos) {
+            jsonResponse(422, ['status' => 'error', 'mensaje' => 'La distribución por habitación no coincide con el total de adultos y menores de edad.']);
+        }
+    }
 }
 $idHabitacion = (int) ($_POST['id_habitacion'] ?? 0);
 $tipoHabitacion = trim((string) ($_POST['tipo_habitacion'] ?? ''));
@@ -269,8 +289,29 @@ if ($esPersonal) {
         || ($accion === 'guardar' && $metodoPago !== 'Recepción')) {
         jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona un método de pago válido para esta acción.']);
     }
-} elseif (!in_array($metodoPago, ['Wompi', 'Recepción'], true)) {
+} elseif (!in_array($metodoPago, ['Wompi', 'Tarjeta', 'Transferencia'], true)) {
     jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona un método de pago válido.']);
+}
+
+// Pago simulado (tarjeta / transferencia) para huéspedes. Se valida aquí, en el servidor; nunca se guarda
+// el número de tarjeta ni el CVC, solo la referencia SIM-... que devuelve la pasarela simulada.
+$pagoSimulado = null;
+if (!$esPersonal && in_array($metodoPago, ['Tarjeta', 'Transferencia'], true)) {
+    $tipoSimulado = (string) ($_POST['pago_simulado'] ?? '');
+    if ($tipoSimulado !== strtolower($metodoPago)) {
+        jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona un método de pago válido.']);
+    }
+    try {
+        $pagoSimulado = \App\Pago\PagoSimulado::procesar($tipoSimulado, [
+            'numero' => $_POST['tarjeta_numero'] ?? '',
+            'vencimiento' => $_POST['tarjeta_vencimiento'] ?? '',
+            'cvc' => $_POST['tarjeta_cvc'] ?? '',
+            'titular' => $_POST['tarjeta_titular'] ?? '',
+            'banco' => $_POST['banco'] ?? '',
+        ]);
+    } catch (RuntimeException $errorPagoSimulado) {
+        jsonResponse(422, ['status' => 'error', 'mensaje' => 'Pago no aprobado: ' . $errorPagoSimulado->getMessage()]);
+    }
 }
 
 $secretkey = trim((string) (
@@ -377,6 +418,9 @@ try {
     $usuarioSesion = $_SESSION['user_auth'] ?? $_SESSION['emp_auth'] ?? [];
     $idUsuarioSesion = (int) ($usuarioSesion['id_usuario'] ?? 0);
     $rolUsuarioSesion = (int) ($usuarioSesion['rol_usuario'] ?? 0);
+    $origenReserva = !$esPersonal
+        ? 'Web'
+        : ((int) ($_SESSION['emp_auth']['rol_usuario'] ?? 0) === 7 ? 'Recepción' : 'Admin');
 
     if (isset($_SESSION['user_auth']['id_usuario']) && $rolUsuarioSesion === 6) {
         $idUsuarioFinal = $idUsuarioSesion;
@@ -492,7 +536,7 @@ try {
     if ($habitacionesIdsPost !== []) {
         $placeholders = implode(',', array_fill(0, count($habitacionesIdsPost), '?'));
         $sqlRooms = "SELECT cod_hab, num_hab, tipo_hab,
-                            COALESCE(NULLIF(pre_hab, 0), precio_hab, 0) AS precio_habitacion,
+                            " . \App\Reserva\RoomRateCalculator::effectivePriceSql() . " AS precio_habitacion,
                             est_hab
                      FROM habitacion
                      WHERE cod_hab IN ($placeholders)
@@ -536,7 +580,7 @@ try {
     // ═══════════════════════════════════════════════════════════════
     elseif ($tipoHabitacion !== '') {
         $sqlRooms = "SELECT cod_hab, num_hab, tipo_hab,
-                            COALESCE(NULLIF(pre_hab, 0), precio_hab, 0) AS precio_habitacion,
+                            " . \App\Reserva\RoomRateCalculator::effectivePriceSql() . " AS precio_habitacion,
                             est_hab
                      FROM habitacion
                      WHERE tipo_hab = ?
@@ -584,7 +628,7 @@ try {
     // ═══════════════════════════════════════════════════════════════
     elseif ($idHabitacion > 0) {
         $sqlRoom = 'SELECT cod_hab, num_hab, tipo_hab,
-                           COALESCE(NULLIF(pre_hab, 0), precio_hab, 0) AS precio_habitacion,
+                           ' . \App\Reserva\RoomRateCalculator::effectivePriceSql() . ' AS precio_habitacion,
                            est_hab
                     FROM habitacion WHERE cod_hab = ? LIMIT 1 FOR UPDATE';
         $stmtRoom = $conexion->prepare($sqlRoom);
@@ -619,45 +663,49 @@ try {
         throw new RuntimeException('habitaciones_insuficientes');
     }
 
-    // Límite de personas por habitación (adultos, niños y total) y reparto entre habitaciones.
+    // Límite de personas por habitación y reparto entre habitaciones.
     if (count($habitacionesSeleccionadas) > 1 && empty($distribucionHuespedes)) {
         throw new RuntimeException('ocupacion_invalida:Indica cuántas personas habrá en cada una de las habitaciones.');
     }
     $distribucionValidada = validar_ocupacion_habitaciones(
         $habitacionesSeleccionadas,
-        $cantidadAdultos,
-        $cantidadNinos,
-        count($habitacionesSeleccionadas) > 1 ? $distribucionHuespedes : null
+        $cantidadPersonas,
+        count($habitacionesSeleccionadas) > 1 || $distribucionDetallada ? $distribucionHuespedes : null
     );
-    $suplementoNinoAdicional = \App\Reserva\RoomRateSettings::additionalChildSupplement($conexion);
     foreach ($habitacionesSeleccionadas as &$habitacionTarificada) {
-        $ocupacionHabitacion = $distribucionValidada[$habitacionTarificada['cod_hab']] ?? [
-            'adultos' => $cantidadAdultos,
-            'ninos' => $cantidadNinos,
-            'edades_ninos' => $edadesNinos,
-        ];
-        if (count($ocupacionHabitacion['edades_ninos']) !== $ocupacionHabitacion['ninos']) {
-            throw new RuntimeException('edades_ninos_invalidas');
-        }
+        $personasHabitacion = (int) ($distribucionValidada[$habitacionTarificada['cod_hab']]['personas'] ?? $cantidadPersonas);
         $habitacionTarificada['precio'] = \App\Reserva\RoomRateCalculator::nightlyRate(
             (string) $habitacionTarificada['tipo_hab'],
             (float) $habitacionTarificada['precio'],
-            (int) $ocupacionHabitacion['adultos'],
-            $ocupacionHabitacion['edades_ninos'],
-            $suplementoNinoAdicional
+            $personasHabitacion
         );
     }
     unset($habitacionTarificada);
 
-    if ($distribucionValidada !== [] && count($habitacionesSeleccionadas) > 1) {
+    if ($distribucionValidada !== [] && ($distribucionDetallada || count($habitacionesSeleccionadas) > 1)) {
         $detalleDistribucion = [];
         foreach ($habitacionesSeleccionadas as $habitacionDistribuida) {
-            $huespedesHabitacion = $distribucionValidada[$habitacionDistribuida['cod_hab']];
-            $detalleDistribucion[] = 'Hab. ' . $habitacionDistribuida['num_hab'] . ' ('
-                . $huespedesHabitacion['adultos'] . ($huespedesHabitacion['adultos'] === 1 ? ' adulto' : ' adultos')
-                . ', ' . $huespedesHabitacion['ninos'] . ($huespedesHabitacion['ninos'] === 1 ? ' niño' : ' niños') . ')';
+            $detalle = $distribucionValidada[$habitacionDistribuida['cod_hab']];
+            if ($distribucionDetallada) {
+                $adultosEnHabitacion = (int) $detalle['adultos'];
+                $ninosEnHabitacion = (int) $detalle['ninos'];
+                $descripcion = $adultosEnHabitacion . ($adultosEnHabitacion === 1 ? ' adulto' : ' adultos')
+                    . ', ' . $ninosEnHabitacion . ($ninosEnHabitacion === 1 ? ' niño' : ' niños');
+                if ($ninosEnHabitacion > 0) {
+                    $edades = array_map(
+                        static fn(int $edad): string => $edad . ($edad === 1 ? ' año' : ' años'),
+                        $detalle['edades_ninos']
+                    );
+                    $descripcion .= ' (edades: ' . implode(', ', $edades) . ')';
+                }
+            } else {
+                $personasEnHabitacion = (int) $detalle['personas'];
+                $descripcion = $personasEnHabitacion . ($personasEnHabitacion === 1 ? ' persona' : ' personas');
+            }
+            $detalleDistribucion[] = 'Hab. ' . $habitacionDistribuida['num_hab'] . ' (' . $descripcion . ')';
         }
-        $notasCompletas .= "\nDistribución de huéspedes: " . implode('; ', $detalleDistribucion);
+        $etiquetaDistribucion = $distribucionDetallada ? 'Distribución de huéspedes' : 'Distribución de personas';
+        $notasCompletas .= "\n{$etiquetaDistribucion}: " . implode('; ', $detalleDistribucion);
     }
 
     $precioNocheTotal = array_sum(array_map(
@@ -671,12 +719,20 @@ try {
     $habitacionesTexto = implode(', ', $numerosHabitaciones);
 
     // 1. Insertar la Reserva
-    $sqlReserva = 'INSERT INTO reservas (fec_ent_res, fec_sal_res, est_res, not_res, id_usu_res) VALUES (?, ?, ?, ?, ?)';
+    $sqlReserva = 'INSERT INTO reservas (fec_ent_res, fec_sal_res, est_res, not_res, origen_res, id_usu_res) VALUES (?, ?, ?, ?, ?, ?)';
     $stmtReserva = $conexion->prepare($sqlReserva);
-    $stmtReserva->bind_param('ssssi', $checkinSql, $checkoutSql, $estadoInicial, $notasCompletas, $idUsuarioFinal);
+    $stmtReserva->bind_param('sssssi', $checkinSql, $checkoutSql, $estadoInicial, $notasCompletas, $origenReserva, $idUsuarioFinal);
     $stmtReserva->execute();
     $idReservaNueva = (int) $conexion->insert_id;
     $stmtReserva->close();
+    $idActorReserva = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+    \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+        $conexion,
+        $idReservaNueva,
+        'reserva',
+        'Reserva creada desde ' . $origenReserva . '.',
+        $idActorReserva > 0 ? $idActorReserva : null
+    );
 
     // 2. Insertar un detalle por cada habitación.
     $sqlDetalle = 'INSERT INTO detalle (can_noc_det, cod_res_det, cod_hab_det, precio_noche_det) VALUES (?, ?, ?, ?)';
@@ -715,6 +771,10 @@ try {
         if ($pagoDuplicado) {
             throw new RuntimeException('wompi_transaction_reused');
         }
+    }
+
+    if ($pagoSimulado !== null) {
+        $refFinal = $pagoSimulado['referencia'];
     }
 
     if ($refFinal === '') {
@@ -837,9 +897,6 @@ try {
         $statusCode = 409;
     } elseif (str_starts_with($reason, 'ocupacion_invalida:')) {
         $message = substr($reason, strlen('ocupacion_invalida:'));
-        $statusCode = 422;
-    } elseif ($reason === 'edades_ninos_invalidas') {
-        $message = 'Indica la edad de cada niño para calcular la tarifa correcta.';
         $statusCode = 422;
     } elseif (str_starts_with($reason, 'wompi_')) {
         $message = match ($reason) {

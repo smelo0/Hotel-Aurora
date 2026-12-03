@@ -14,21 +14,21 @@
     </div>
     <div id="rsEmpleadoMensaje" class="hidden mb-4 rounded-lg px-4 py-3 text-sm font-bold" role="alert" aria-live="polite"></div>
     <div class="grid grid-cols-1 gap-5 lg:grid-cols-3" id="rsEmpleadoColumnas">
-        <div class="rounded-xl border border-amber-200 bg-amber-50/40 p-4">
+        <div class="room-service-column room-service-column--pending rounded-xl border border-amber-200 bg-amber-50/40 p-4">
             <div class="mb-3 flex items-center justify-between">
                 <h3 class="text-xs font-black uppercase tracking-widest text-amber-700">Pendientes</h3>
                 <span id="rsContPendiente" class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-700">0</span>
             </div>
             <div id="rsColPendiente" class="space-y-3"></div>
         </div>
-        <div class="rounded-xl border border-sky-200 bg-sky-50/40 p-4">
+        <div class="room-service-column room-service-column--preparing rounded-xl border border-sky-200 bg-sky-50/40 p-4">
             <div class="mb-3 flex items-center justify-between">
                 <h3 class="text-xs font-black uppercase tracking-widest text-sky-700">En preparación</h3>
                 <span id="rsContPreparacion" class="rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-black text-sky-700">0</span>
             </div>
             <div id="rsColPreparacion" class="space-y-3"></div>
         </div>
-        <div class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
+        <div class="room-service-column room-service-column--delivered rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
             <div class="mb-3 flex items-center justify-between">
                 <h3 class="text-xs font-black uppercase tracking-widest text-emerald-700">Entregados (24 h)</h3>
                 <span id="rsContEntregado" class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-700">0</span>

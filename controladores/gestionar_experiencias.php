@@ -5,6 +5,8 @@ require_once __DIR__ . '/../configuracion/permiso.php';
 require_once __DIR__ . '/../src/Billing/BillingRegistrar.php';
 require_once __DIR__ . '/../src/Usuario/PortalRepository.php';
 require_once __DIR__ . '/../src/Experiencia/ExperienceSchedule.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 \App\Billing\BillingRegistrar::asegurarEsquema($conexion);
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -16,10 +18,35 @@ function responder_experiencias($status, $mensaje, $datos = []) {
     exit;
 }
 
+function registrar_evento_historial_experiencia(mysqli $conexion, int $idSolicitud, ?int $actorId, string $descripcion): void
+{
+    try {
+        $stmt = $conexion->prepare('SELECT cod_res_agenda FROM agenda_actividad WHERE id_agenda = ?');
+        $stmt->bind_param('i', $idSolicitud);
+        $stmt->execute();
+        $stmt->bind_result($codReserva);
+        $stmt->fetch();
+        $stmt->close();
+        if ((int) $codReserva > 0) {
+            \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                (int) $codReserva,
+                'experiencia',
+                $descripcion,
+                $actorId,
+                $idSolicitud
+            );
+        }
+    } catch (Throwable $error) {
+        error_log('No se pudo asociar el movimiento de experiencia al historial de la reserva: ' . $error->getMessage());
+    }
+}
+
 $metodo = $_SERVER['REQUEST_METHOD'];
 $accion = $_GET['accion'] ?? $_POST['accion'] ?? 'listar';
 
 if ($metodo === 'POST' && $accion === 'cancelar_solicitud') {
+    $ventanaCancelacion = \App\Cancelacion\PoliticaCancelacion::VENTANA_MINUTOS;
     $idUsuario = (int) ($_SESSION['user_auth']['id_usuario'] ?? 0);
     $rolUsuario = (int) ($_SESSION['user_auth']['rol_usuario'] ?? 0);
     $esAdministrador = usuario_tiene_permiso($conexion, 'experiencias.gestionar');
@@ -40,7 +67,7 @@ if ($metodo === 'POST' && $accion === 'cancelar_solicitud') {
                       AND COALESCE(estado_pago_experiencia, 'Pendiente') <> 'Pagada'
                       AND TIMESTAMP(fecha_agenda, hora_agenda) > NOW()";
     if (!$esAdministrador) {
-        $sqlCancelar .= ' AND id_usu_agenda = ? AND creado_en >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)';
+        $sqlCancelar .= ' AND id_usu_agenda = ? AND creado_en >= DATE_SUB(NOW(), INTERVAL ' . $ventanaCancelacion . ' MINUTE)';
     }
     $stmt = $conexion->prepare($sqlCancelar);
     if ($esAdministrador) {
@@ -55,9 +82,16 @@ if ($metodo === 'POST' && $accion === 'cancelar_solicitud') {
     if (!$cancelada) {
         $mensaje = $esAdministrador
             ? 'No se encontró una solicitud futura que todavía pueda cancelarse o ya fue cobrada'
-            : 'Solo puedes cancelar la experiencia durante los primeros 5 minutos, antes de que comience y si aún no fue cobrada';
+            : 'Solo puedes cancelar la experiencia durante los primeros ' . $ventanaCancelacion . ' minutos, antes de que comience y si aún no fue cobrada';
         responder_experiencias(404, $mensaje);
     }
+    $idActorExperiencia = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+    registrar_evento_historial_experiencia(
+        $conexion,
+        (int) $idSolicitud,
+        $idActorExperiencia > 0 ? $idActorExperiencia : null,
+        'Experiencia cancelada.'
+    );
     responder_experiencias(200, 'La experiencia fue cancelada correctamente');
 }
 
@@ -83,6 +117,15 @@ if ($metodo === 'POST' && $accion === 'actualizar_pago_experiencia') {
     $stmtPago->execute();
     $actualizado = $stmtPago->affected_rows === 1;
     $stmtPago->close();
+    if ($actualizado) {
+        $idActorExperiencia = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        registrar_evento_historial_experiencia(
+            $conexion,
+            (int) $idSolicitud,
+            $idActorExperiencia > 0 ? $idActorExperiencia : null,
+            'Estado de pago de la experiencia actualizado a ' . $estadoPago . '.'
+        );
+    }
     if (!$actualizado) {
         $stmtExiste = $conexion->prepare(
             'SELECT monto_experiencia, estado_agenda, estado_pago_experiencia
@@ -174,6 +217,17 @@ if ($metodo === 'POST' && $accion === 'cobrar_experiencia') {
             'EXP-' . $idSolicitud,
             'experiencia'
         );
+        $idActorExperiencia = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        if ((int) ($experienciaCobro['cod_res_agenda'] ?? 0) > 0) {
+            \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                (int) $experienciaCobro['cod_res_agenda'],
+                'experiencia',
+                'Experiencia cobrada.',
+                $idActorExperiencia > 0 ? $idActorExperiencia : null,
+                (int) $idSolicitud
+            );
+        }
         $conexion->commit();
         $transaccionIniciada = false;
 

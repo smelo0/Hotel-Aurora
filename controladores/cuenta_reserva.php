@@ -5,7 +5,7 @@ declare(strict_types=1);
  * Cuenta consolidada de una reserva: alojamiento + experiencias + room service.
  *
  *   GET  ?cod_res=N         Devuelve las líneas de la cuenta (total, pagado y pendiente de cada una).
- *   POST accion=cobrar      Cobra las líneas indicadas. Se puede dividir la cuenta: solo algunas líneas,
+ *   POST accion=cobrar      Cobra las líneas indicadas (alojamiento, experiencias, room service y cobros adicionales). Se puede dividir la cuenta: solo algunas líneas,
  *                           un monto parcial del alojamiento y un método de pago distinto por línea.
  *
  * Cada cobro se registra igual que los cobros individuales de la app (tablas `pagos` y `factura`
@@ -21,6 +21,8 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../src/Billing/BillingRegistrar.php';
 require_once __DIR__ . '/../src/RoomService/RoomServiceRepository.php';
 require_once __DIR__ . '/../src/Reserva/RoomRateSchemaMigrator.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 use App\Billing\BillingRegistrar;
 use App\Logger;
@@ -32,6 +34,8 @@ exigir_permiso($conexion, 'reservas.editar');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 BillingRegistrar::asegurarEsquema($conexion);
 \App\Reserva\RoomRateSchemaMigrator::ensure($conexion);
+\App\Database\AdminReservationHistoryMigrator::ensure($conexion);
+
 
 $puedeCobrarExperiencias = usuario_tiene_permiso($conexion, 'finanzas.ver') && usuario_tiene_permiso($conexion, 'experiencias.gestionar');
 $puedeCobrarRoomService = usuario_tiene_permiso($conexion, 'finanzas.ver') && usuario_tiene_permiso($conexion, 'roomservice.gestionar');
@@ -156,12 +160,6 @@ function cuenta_construir(mysqli $db, int $codRes, bool $puedeExperiencias, bool
          FROM reservas r
          INNER JOIN agenda_actividad a
             ON a.cod_res_agenda = r.cod_res
-            OR (
-                a.id_usu_agenda = r.id_usu_res
-                AND a.fecha_agenda IS NOT NULL
-                AND a.fecha_agenda BETWEEN DATE(r.fec_ent_res) AND DATE(r.fec_sal_res)
-                AND LOWER(TRIM(r.est_res)) NOT IN ('cancelada', 'cancelado')
-            )
          WHERE r.cod_res = ?
          ORDER BY a.fecha_agenda, a.hora_agenda, a.id_agenda",
         'i',
@@ -176,12 +174,7 @@ function cuenta_construir(mysqli $db, int $codRes, bool $puedeExperiencias, bool
         $monto = $experiencia['monto_experiencia'] === null ? null : round((float) $experiencia['monto_experiencia'], 2);
         $pagada = $estadoPago === 'Pagada';
         $pendiente = (!$pagada && $monto !== null && $monto > 0) ? $monto : 0.0;
-        $vinculada = $experiencia['cod_res_agenda'] === null ? null : (int) $experiencia['cod_res_agenda'];
-        $enOtraReserva = $vinculada !== null && $vinculada !== $codRes;
-        $nota = $monto === null ? 'Sin precio definido' : ($enOtraReserva ? 'Se cobra desde la reserva #' . $vinculada : '');
-        if ($pendiente > 0 && !$enOtraReserva && !$puedeExperiencias) {
-            $nota = 'Sin permiso para cobrar experiencias';
-        }
+        
         $lineas[] = [
             'tipo' => 'experiencia',
             'id' => (int) $experiencia['id_agenda'],
@@ -195,8 +188,8 @@ function cuenta_construir(mysqli $db, int $codRes, bool $puedeExperiencias, bool
             'total' => (float) ($monto ?? 0),
             'pagado' => $pagada ? (float) ($monto ?? 0) : 0.0,
             'pendiente' => $pendiente,
-            'cobrable' => $pendiente > 0 && !$enOtraReserva && $puedeExperiencias,
-            'nota' => $nota,
+            'cobrable' => $pendiente > 0 && $puedeExperiencias,
+            'nota' => $monto === null ? 'Sin precio definido' : '',
             'folio' => null,
         ];
     }
@@ -235,6 +228,35 @@ function cuenta_construir(mysqli $db, int $codRes, bool $puedeExperiencias, bool
             'cobrable' => !$pagado && $puedeRoomService,
             'nota' => (!$pagado && !$puedeRoomService) ? 'Sin permiso para cobrar room service' : '',
             'folio' => $pedido['folio'] === null ? null : (string) $pedido['folio'],
+        ];
+    }
+
+    // Cobros adicionales: filas de `pagos` con concepto 'adicional' (Pendiente hasta cobrarse).
+    // La descripción va en la referencia del pago: "ADI-<id>: descripción".
+    $adicionales = cuenta_filas(
+        $db,
+        "SELECT id_pago, monto, metodo_pago, estado_pago, referencia_pago FROM pagos
+         WHERE cod_res_pago = ? AND concepto = 'adicional' AND estado_pago IN ('Pendiente', 'Aprobado')
+         ORDER BY id_pago",
+        'i',
+        [$codRes]
+    );
+    foreach ($adicionales as $adicional) {
+        $monto = round((float) $adicional['monto'], 2);
+        $pagado = (string) $adicional['estado_pago'] === 'Aprobado';
+        $partes = explode(': ', (string) $adicional['referencia_pago'], 2);
+        $descripcion = trim($partes[1] ?? '');
+        $lineas[] = [
+            'tipo' => 'adicional',
+            'id' => (int) $adicional['id_pago'],
+            'concepto' => 'Cobro adicional',
+            'detalle' => trim($descripcion . ($pagado ? ' · ' . $adicional['metodo_pago'] : ''), ' ·'),
+            'total' => $monto,
+            'pagado' => $pagado ? $monto : 0.0,
+            'pendiente' => $pagado ? 0.0 : $monto,
+            'cobrable' => !$pagado && !$cancelada,
+            'nota' => '',
+            'folio' => $pagado ? 'FAC-ADI-' . (int) $adicional['id_pago'] : null,
         ];
     }
 
@@ -310,8 +332,23 @@ function cuenta_cobrar_alojamiento(mysqli $db, int $codRes, ?float $montoSolicit
             );
         }
 
+        $idActorReserva = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+            $db,
+            $codRes,
+            'reserva',
+            'Pago de alojamiento registrado: ' . number_format($monto, 2, '.', '') . ' COP mediante ' . $metodo . '.',
+            $idActorReserva > 0 ? $idActorReserva : null
+        );
         if (strtolower(trim($cuenta['estado'])) === 'pendiente') {
             cuenta_ejecutar($db, "UPDATE reservas SET est_res = 'Confirmada' WHERE cod_res = ?", 'i', [$codRes]);
+            \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+                $db,
+                $codRes,
+                'reserva',
+                'Reserva confirmada tras aprobar el pago de alojamiento.',
+                $idActorReserva > 0 ? $idActorReserva : null
+            );
         }
         $db->commit();
     } catch (Throwable $e) {
@@ -338,18 +375,25 @@ function cuenta_cobrar_alojamiento(mysqli $db, int $codRes, ?float $montoSolicit
     return $factura;
 }
 
-/** Cobra una experiencia (misma lógica que gestionar_experiencias.php) y la deja "Confirmada". */
+/** Cobra una experiencia y la deja "Confirmada", asociándola automáticamente a la reserva actual. */
 function cuenta_cobrar_experiencia(mysqli $db, int $codRes, int $idAgenda, string $metodo, array $cuenta): array
 {
     $db->begin_transaction();
     try {
+        // Validamos que la experiencia esté vinculada a ESTA reserva (no se cruza con otras reservas del mismo huésped)
         $filas = cuenta_filas(
             $db,
-            'SELECT id_agenda, cod_res_agenda, actividad, selecciones_personas_json, precios_personas_json,
-                    fecha_agenda, hora_agenda, estado_agenda, estado_pago_experiencia, monto_experiencia
-             FROM agenda_actividad WHERE id_agenda = ? FOR UPDATE',
-            'i',
-            [$idAgenda]
+            'SELECT a.id_agenda, a.cod_res_agenda, a.actividad, a.selecciones_personas_json, a.precios_personas_json,
+                    a.fecha_agenda, a.hora_agenda, a.estado_agenda, a.estado_pago_experiencia, a.monto_experiencia
+             FROM agenda_actividad a
+             INNER JOIN reservas r ON r.cod_res = ?
+             WHERE a.id_agenda = ?
+               AND (
+                   a.cod_res_agenda = r.cod_res
+               )
+             FOR UPDATE',
+            'ii',
+            [$codRes, $idAgenda]
         );
         $experiencia = $filas[0] ?? null;
         if (!$experiencia
@@ -359,19 +403,17 @@ function cuenta_cobrar_experiencia(mysqli $db, int $codRes, int $idAgenda, strin
             || (float) $experiencia['monto_experiencia'] <= 0) {
             throw new RuntimeException('linea_no_cobrable');
         }
-        $vinculada = $experiencia['cod_res_agenda'] === null ? null : (int) $experiencia['cod_res_agenda'];
-        if ($vinculada !== null && $vinculada !== $codRes) {
-            throw new RuntimeException('linea_no_cobrable');
-        }
+        
         $monto = round((float) $experiencia['monto_experiencia'], 2);
 
+        // Actualizamos el estado, método, y reasignamos/ligamos formalmente el cod_res_agenda a la reserva actual
         [$afectadas] = cuenta_ejecutar(
             $db,
             "UPDATE agenda_actividad
              SET estado_pago_experiencia = 'Pagada', fecha_pago_experiencia = CURRENT_TIMESTAMP,
                  metodo_pago_experiencia = ?,
                  estado_agenda = IF(COALESCE(estado_agenda, 'Pendiente') = 'Pendiente', 'Confirmada', estado_agenda),
-                 cod_res_agenda = COALESCE(cod_res_agenda, ?)
+                 cod_res_agenda = ?
              WHERE id_agenda = ? AND estado_pago_experiencia = 'Pendiente'",
             'sii',
             [$metodo, $codRes, $idAgenda]
@@ -380,6 +422,15 @@ function cuenta_cobrar_experiencia(mysqli $db, int $codRes, int $idAgenda, strin
             throw new RuntimeException('linea_no_cobrable');
         }
         BillingRegistrar::registrarPago($db, $codRes, $monto, $metodo, 'EXP-' . $idAgenda, 'experiencia');
+        $idActorExperiencia = (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0);
+        \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+            $db,
+            $codRes,
+            'experiencia',
+            'Experiencia cobrada: ' . (string) $experiencia['actividad'] . '.',
+            $idActorExperiencia > 0 ? $idActorExperiencia : null,
+            $idAgenda
+        );
         $db->commit();
     } catch (Throwable $e) {
         $db->rollback();
@@ -411,6 +462,51 @@ function cuenta_cobrar_experiencia(mysqli $db, int $codRes, int $idAgenda, strin
     return $factura;
 }
 
+/** Cobra un cobro adicional pendiente: aprueba su fila en `pagos` y registra la factura. */
+function cuenta_cobrar_adicional(mysqli $db, int $codRes, int $idPago, string $metodo, array $cuenta): array
+{
+    $db->begin_transaction();
+    try {
+        $filas = cuenta_filas(
+            $db,
+            "SELECT id_pago, monto, referencia_pago FROM pagos
+             WHERE id_pago = ? AND cod_res_pago = ? AND concepto = 'adicional' AND estado_pago = 'Pendiente' FOR UPDATE",
+            'ii',
+            [$idPago, $codRes]
+        );
+        $pago = $filas[0] ?? null;
+        if (!$pago || (float) $pago['monto'] <= 0) {
+            throw new RuntimeException('linea_no_cobrable');
+        }
+        $monto = round((float) $pago['monto'], 2);
+        cuenta_ejecutar(
+            $db,
+            "UPDATE pagos SET metodo_pago = ?, estado_pago = 'Aprobado', fecha_pago = CURRENT_TIMESTAMP WHERE id_pago = ?",
+            'si',
+            [$metodo, $idPago]
+        );
+        $db->commit();
+    } catch (Throwable $e) {
+        $db->rollback();
+        throw $e;
+    }
+
+    $partes = explode(': ', (string) $pago['referencia_pago'], 2);
+    $factura = [
+        'tipo' => 'adicional',
+        'folio' => 'FAC-ADI-' . $idPago,
+        'fecha' => date('Y-m-d H:i:s'),
+        'huesped' => $cuenta['huesped'],
+        'correo' => $cuenta['correo'],
+        'cod_reserva' => $codRes,
+        'descripcion' => trim($partes[1] ?? ''),
+        'metodo_pago' => $metodo,
+        'monto' => $monto,
+    ];
+    BillingRegistrar::registrarFactura($db, $factura['folio'], 'adicional', $codRes, $monto, $metodo, $factura);
+    return $factura;
+}
+
 $idUsuarioLog = $_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0;
 $metodoHttp = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
@@ -438,6 +534,75 @@ if ($metodoHttp !== 'POST') {
 }
 
 exigir_csrf();
+
+$accionPost = (string) ($_POST['accion'] ?? 'cobrar');
+if ($accionPost === 'agregar_adicional' || $accionPost === 'eliminar_adicional') {
+    $codResAd = filter_var($_POST['cod_res'] ?? null, FILTER_VALIDATE_INT);
+    if (!$codResAd) {
+        cuenta_responder(422, ['status' => 'error', 'mensaje' => 'Reserva no válida.']);
+    }
+    $codResAd = (int) $codResAd;
+    try {
+        $cuentaAd = cuenta_construir($conexion, $codResAd, $puedeCobrarExperiencias, $puedeCobrarRoomService);
+        if ($cuentaAd === null) {
+            cuenta_responder(404, ['status' => 'error', 'mensaje' => 'No se encontró la reserva.']);
+        }
+        if ($accionPost === 'agregar_adicional') {
+            $descripcionAd = trim((string) ($_POST['descripcion'] ?? ''));
+            $montoTexto = trim((string) ($_POST['monto'] ?? ''));
+            if (in_array(strtolower(trim($cuentaAd['estado'])), ['cancelada', 'cancelado'], true)) {
+                cuenta_responder(422, ['status' => 'error', 'mensaje' => 'No se pueden agregar cobros a una reserva cancelada.']);
+            }
+            if ($descripcionAd === '' || mb_strlen($descripcionAd) > 70) {
+                cuenta_responder(422, ['status' => 'error', 'mensaje' => 'Escribe una descripción de máximo 70 caracteres.']);
+            }
+            if (!preg_match('/^\d{1,8}$/', $montoTexto) || (int) $montoTexto < 1) {
+                cuenta_responder(422, ['status' => 'error', 'mensaje' => 'El valor debe ser un monto entero mayor a 0 (COP).']);
+            }
+            $montoAd = (float) $montoTexto;
+            // Queda en `pagos` como Pendiente; al cobrarse pasa a Aprobado con su método y su factura.
+            [, $idPagoAd] = cuenta_ejecutar(
+                $conexion,
+                "INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, concepto)
+                 VALUES (?, ?, 'Pendiente', ?, 'Pendiente', 'adicional')",
+                'ids',
+                [$codResAd, $montoAd, 'ADI-tmp-' . bin2hex(random_bytes(12))]
+            );
+            cuenta_ejecutar(
+                $conexion,
+                'UPDATE pagos SET referencia_pago = ? WHERE id_pago = ?',
+                'si',
+                ['ADI-' . $idPagoAd . ': ' . $descripcionAd, $idPagoAd]
+            );
+            Logger::registrarLog('INFO', 'Cobro adicional agregado a una reserva', [
+                'id_usuario' => $idUsuarioLog, 'cod_res' => $codResAd, 'id_pago' => $idPagoAd, 'monto' => $montoAd,
+            ]);
+            $mensajeAd = 'Cobro adicional agregado.';
+        } else {
+            $idPagoAd = filter_var($_POST['id_cobro'] ?? null, FILTER_VALIDATE_INT);
+            if (!$idPagoAd) {
+                cuenta_responder(422, ['status' => 'error', 'mensaje' => 'Cobro no válido.']);
+            }
+            [$borradas] = cuenta_ejecutar(
+                $conexion,
+                "DELETE FROM pagos WHERE id_pago = ? AND cod_res_pago = ? AND concepto = 'adicional' AND estado_pago = 'Pendiente'",
+                'ii',
+                [(int) $idPagoAd, $codResAd]
+            );
+            if ($borradas !== 1) {
+                cuenta_responder(409, ['status' => 'error', 'mensaje' => 'Solo se pueden quitar cobros adicionales pendientes.']);
+            }
+            $mensajeAd = 'Cobro adicional eliminado.';
+        }
+        $cuentaAd = cuenta_construir($conexion, $codResAd, $puedeCobrarExperiencias, $puedeCobrarRoomService);
+    } catch (Throwable $e) {
+        Logger::registrarLog('ERROR', 'No se pudo gestionar el cobro adicional', [
+            'id_usuario' => $idUsuarioLog, 'cod_res' => $codResAd, 'error_excepcion' => $e->getMessage(),
+        ]);
+        cuenta_responder(500, ['status' => 'error', 'mensaje' => 'No se pudo guardar el cobro adicional.']);
+    }
+    cuenta_responder(200, ['status' => 'exito', 'mensaje' => $mensajeAd, 'cuenta' => $cuentaAd]);
+}
 
 const CUENTA_MENSAJES = [
     'linea_no_cobrable' => 'Ya fue pagado o no se puede cobrar. Actualiza la cuenta e inténtalo de nuevo.',
@@ -481,7 +646,9 @@ foreach ($solicitadas as $pedido) {
     $resultado = ['tipo' => $tipo, 'id' => $id, 'concepto' => $indice[$clave]['concepto'] ?? $tipo, 'ok' => false, 'mensaje' => ''];
 
     try {
-        if (!isset($indice[$clave]) || isset($vistas[$clave])) {
+        // El alojamiento admite varias partes en un mismo cobro (pago dividido en métodos distintos);
+        // cada parte se valida contra el saldo que queda tras la anterior. Las demás líneas, una sola vez.
+        if (!isset($indice[$clave]) || (isset($vistas[$clave]) && $tipo !== 'alojamiento')) {
             throw new RuntimeException('linea_no_cobrable');
         }
         $vistas[$clave] = true;
@@ -494,8 +661,18 @@ foreach ($solicitadas as $pedido) {
             $factura = cuenta_cobrar_alojamiento($conexion, $codRes, $monto, $metodo, $puedeCobrarExperiencias, $puedeCobrarRoomService);
         } elseif ($tipo === 'experiencia') {
             $factura = cuenta_cobrar_experiencia($conexion, $codRes, $id, $metodo, $cuentaInicial);
+        } elseif ($tipo === 'adicional') {
+            $factura = cuenta_cobrar_adicional($conexion, $codRes, $id, $metodo, $cuentaInicial);
         } elseif ($tipo === 'room_service') {
             $factura = $repoRoomService->cobrar($metodo, null, $id);
+            \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                $codRes,
+                'room_service',
+                'Pedido de Room Service cobrado: ' . number_format((float) ($factura['monto'] ?? 0), 2, '.', '') . ' COP.',
+                (int) ($_SESSION['emp_auth']['id_usuario'] ?? $_SESSION['user_auth']['id_usuario'] ?? 0) ?: null,
+                $id
+            );
         } else {
             throw new RuntimeException('linea_no_cobrable');
         }

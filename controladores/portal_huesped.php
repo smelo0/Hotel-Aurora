@@ -4,6 +4,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/../includes/sesion_seguridad.php';
 require_once __DIR__ . '/../configuracion/conexion.php';
 require_once __DIR__ . '/../src/Usuario/PortalRepository.php';
+require_once __DIR__ . '/../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../src/Admin/AdminReservationHistoryRepository.php';
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 header('Content-Type: application/json; charset=utf-8');
@@ -21,26 +23,36 @@ if (!function_exists('jsonResponse')) {
 $httpMethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
+    $ventanaCancelacion = \App\Cancelacion\PoliticaCancelacion::VENTANA_MINUTOS;
     $idUsuario = (int) ($_SESSION['user_auth']['id_usuario'] ?? 0);
     $rolUsuario = (int) ($_SESSION['user_auth']['rol_usuario'] ?? 0);
     if ($idUsuario < 1 || $rolUsuario !== 6) {
         jsonResponse(401, ['status' => 'error', 'mensaje' => 'Inicia sesión con tu cuenta de huésped para cancelar una reserva.']);
     }
     exigir_csrf();
+    \App\Database\AdminReservationHistoryMigrator::ensure($conexion);
 
     $idReserva = filter_var($_POST['id_reserva'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if (!$idReserva) {
         jsonResponse(422, ['status' => 'error', 'mensaje' => 'La reserva que quieres cancelar no es válida.']);
     }
 
+    $transaccionIniciada = false;
     try {
+        $conexion->begin_transaction();
+        $transaccionIniciada = true;
         $statement = $conexion->prepare(
             "UPDATE reservas AS r
              SET est_res = 'Cancelada'
              WHERE r.cod_res = ?
                AND r.id_usu_res = ?
                AND LOWER(TRIM(COALESCE(r.est_res, ''))) IN ('pendiente', 'confirmada')
+<<<<<<< HEAD
                AND r.fec_ent_res >= DATE_ADD(NOW(), INTERVAL 24 HOUR) 
+=======
+               AND r.fec_res >= DATE_SUB(NOW(), INTERVAL " . $ventanaCancelacion . " MINUTE)
+               AND r.fec_ent_res > NOW()
+>>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
                AND NOT EXISTS (
                    SELECT 1 FROM pagos pg
                    WHERE pg.cod_res_pago = r.cod_res AND pg.estado_pago = 'Aprobado'
@@ -50,11 +62,6 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
                    WHERE a.estado_pago_experiencia = 'Pagada'
                      AND (
                          a.cod_res_agenda = r.cod_res
-                         OR (
-                             a.cod_res_agenda IS NULL
-                             AND a.id_usu_agenda = r.id_usu_res
-                             AND a.fecha_agenda BETWEEN DATE(r.fec_ent_res) AND DATE(r.fec_sal_res)
-                         )
                      )
                )"
         );
@@ -62,13 +69,37 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
         $statement->execute();
         $cancelada = $statement->affected_rows === 1;
         $statement->close();
+        if ($cancelada) {
+            \App\Admin\AdminReservationHistoryRepository::registrarEvento(
+                $conexion,
+                (int) $idReserva,
+                'reserva',
+                'Reserva cancelada desde el portal del huésped.',
+                $idUsuario
+            );
+            $conexion->commit();
+            $transaccionIniciada = false;
+        } else {
+            $conexion->rollback();
+            $transaccionIniciada = false;
+        }
     } catch (Throwable $error) {
+        if ($transaccionIniciada) {
+            try {
+                $conexion->rollback();
+            } catch (Throwable $rollbackError) {
+            }
+        }
         error_log('Error al cancelar una reserva desde el portal del huésped: ' . $error->getMessage());
         jsonResponse(500, ['status' => 'error', 'mensaje' => 'No fue posible cancelar la reserva. Intenta de nuevo.']);
     }
 
     if (!$cancelada) {
+<<<<<<< HEAD
         jsonResponse(409, ['status' => 'error', 'mensaje' => 'La reserva solo se puede cancelar hasta 24 horas antes del check-in y si aún no registra cobros.']);
+=======
+        jsonResponse(409, ['status' => 'error', 'mensaje' => 'La reserva solo se puede cancelar durante los primeros ' . $ventanaCancelacion . ' minutos, antes del check-in y si aún no registra cobros.']);
+>>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
     }
     jsonResponse(200, ['status' => 'exito', 'mensaje' => 'La reserva fue cancelada correctamente.']);
 }
@@ -238,6 +269,7 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'agendar_actividad') 
 
         $actividad = (string) $experiencia['nombre'];
         $transaccionIniciada = false;
+        \App\Database\AdminReservationHistoryMigrator::ensure($conexion);
         $conexion->begin_transaction();
         $transaccionIniciada = true;
         $reservaBloqueada = $portalRepository->findReservationForExperience(
@@ -251,6 +283,25 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'agendar_actividad') 
             $conexion->rollback();
             $transaccionIniciada = false;
             jsonResponse(403, ['status' => 'error', 'mensaje' => 'La fecha de la experiencia debe estar dentro de una estancia reservada a tu nombre.']);
+        }
+        $personasYaAgendadas = $portalRepository->countScheduledExperienceParticipants(
+            $conexion,
+            $reservaBloqueada,
+            $fecha,
+            $hora
+        );
+        $personasDisponibles = max(0, (int) $reservaSeleccionada['limite_personas'] - $personasYaAgendadas);
+        if ($cantidadPersonas > $personasDisponibles) {
+            $conexion->rollback();
+            $transaccionIniciada = false;
+            jsonResponse(409, [
+                'status' => 'error',
+                'mensaje' => $personasDisponibles === 0
+                    ? 'Ya se asignaron todas las personas de esta reserva a experiencias para esa fecha y hora. Elige otra fecha.'
+                    : 'Solo quedan ' . $personasDisponibles . ' '
+                        . ($personasDisponibles === 1 ? 'cupo disponible' : 'cupos disponibles')
+                        . ' en esta reserva para esa fecha y hora.',
+            ]);
         }
         $experienciaInsertada = $portalRepository->insertScheduledActivity(
             $conexion,
@@ -271,6 +322,14 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'agendar_actividad') 
             $transaccionIniciada = false;
             jsonResponse(403, ['status' => 'error', 'mensaje' => 'No se pudo programar: la fecha debe estar dentro de una reserva vigente a tu nombre.']);
         }
+        \App\Admin\AdminReservationHistoryRepository::registrarEventoOpcional(
+            $conexion,
+            (int) $reservationId,
+            'experiencia',
+            'Experiencia programada por el huésped: ' . $actividad . '.',
+            $idUsuario,
+            (int) $conexion->insert_id
+        );
         $conexion->commit();
         $transaccionIniciada = false;
 
@@ -289,19 +348,16 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'buscar_disponibilida
 
     $checkinRaw = $_POST['checkin'] ?? '';
     $checkoutRaw = $_POST['checkout'] ?? '';
-    $adultosRaw = $_POST['adultos'] ?? '2';
-    $ninosRaw = $_POST['ninos'] ?? '0';
-    if (!is_string($checkinRaw) || !is_string($checkoutRaw)
-        || !is_string($adultosRaw) || !is_string($ninosRaw)) {
-        jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona fechas y huéspedes válidos.']);
+    $personasRaw = $_POST['personas'] ?? '2';
+    if (!is_string($checkinRaw) || !is_string($checkoutRaw) || !is_string($personasRaw)) {
+        jsonResponse(422, ['status' => 'error', 'mensaje' => 'Selecciona fechas y personas válidas.']);
     }
 
     $checkin = trim($checkinRaw);
     $checkout = trim($checkoutRaw);
-    $adultos = filter_var($adultosRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 20]]);
-    $ninos = filter_var($ninosRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 20]]);
-    if ($adultos === false || $ninos === false) {
-        jsonResponse(422, ['status' => 'error', 'mensaje' => 'La cantidad de huéspedes no es válida.']);
+    $personas = filter_var($personasRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 20]]);
+    if ($personas === false) {
+        jsonResponse(422, ['status' => 'error', 'mensaje' => 'La cantidad de personas no es válida.']);
     }
 
     $checkinDate = DateTimeImmutable::createFromFormat('!Y-m-d', $checkin);
@@ -330,8 +386,7 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'buscar_disponibilida
             $conexion,
             $checkinSql,
             $checkoutSql,
-            $adultos,
-            $ninos
+            $personas
         );
     } catch (Throwable $error) {
         error_log('Error al consultar disponibilidad de habitaciones: ' . $error->getMessage());
@@ -342,16 +397,15 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'buscar_disponibilida
     jsonResponse(200, [
         'status' => 'exito',
         'mensaje' => count($matchingIds) > 0
-            ? 'Disponibilidad actualizada para las fechas y huéspedes seleccionados.'
-            : 'No hay habitaciones disponibles para esas fechas con capacidad para los huéspedes seleccionados.',
+            ? 'Disponibilidad actualizada para las fechas y personas seleccionadas.'
+            : 'No hay habitaciones disponibles para esas fechas con capacidad para las personas seleccionadas.',
         'total_disponibles' => count($matchingIds),
         'habitaciones_ids' => $matchingIds,
         'habitaciones_disponibles_ids' => $availableRooms['disponibles'],
         'filtros' => [
             'checkin' => $checkin,
             'checkout' => $checkout,
-            'adultos' => $adultos,
-            'ninos' => $ninos,
+            'personas' => $personas,
         ],
     ]);
 }

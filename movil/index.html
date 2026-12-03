@@ -1,0 +1,28 @@
+<!doctype html>
+<html class="ui-angular" lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f3f6f7" />
+    <title>Hotel Aurora</title>
+    <script>
+      try {
+        const savedTheme = localStorage.getItem('hotel_interface_theme')
+          || localStorage.getItem('hotel_admin_theme');
+        const darkTheme = savedTheme === 'dark'
+          || (savedTheme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.classList.toggle('dark', darkTheme);
+        document.querySelector('meta[name="theme-color"]')
+          .setAttribute('content', darkTheme ? '#101819' : '#f3f6f7');
+      } catch (error) {
+        console.warn('No se pudo cargar la preferencia visual.', error);
+      }
+    </script>
+    <script type="module" crossorigin src="/assets/index-BYZpngMs.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-C2uwUa8U.css">
+  <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

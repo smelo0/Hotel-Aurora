@@ -42,6 +42,8 @@ body {
 }
 
 .site-nav {
+    left: 0;
+    right: 0;
     background: rgba(8, 59, 38, 0.86);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
@@ -49,30 +51,134 @@ body {
     box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
 }
 
+.portal-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    justify-content: stretch;
+    gap: 0.75rem;
+}
+
+.portal-header__navigation,
+.portal-header__account {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.portal-header__navigation {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.portal-header__account {
+    grid-column: 3;
+    grid-row: 1;
+    min-width: 0;
+    justify-content: flex-end;
+}
+
+.site-nav .portal-header__account {
+    flex-wrap: nowrap;
+    gap: 0.45rem;
+}
+
+.portal-header__account > .portal-auth-link,
+.portal-header__account > #logoutButton {
+    display: inline-flex;
+    min-height: 2.5rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.55rem 0.75rem;
+    font-size: 0.78rem;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.portal-auth-icon {
+    flex: 0 0 auto;
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
+.portal-header__link {
+    display: inline-flex;
+    min-height: 2.75rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.65rem 0.6rem;
+    border: 0;
+    border-radius: 0.7rem;
+    color: rgba(255, 255, 255, 0.82);
+    background: transparent;
+    font-size: 0.78rem;
+    font-weight: 800;
+    white-space: nowrap;
+    transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.portal-header__link:hover,
+.portal-header__link:focus-visible {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.portal-header__link.is-active {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.13);
+    box-shadow: inset 0 -2px #a7f3d0;
+}
+
+.portal-header__link .material-symbols-outlined {
+    color: #a7f3d0;
+    font-size: 1.15rem;
+}
+
+.portal-content {
+    min-width: 0;
+}
+
+.portal-content > [data-portal-panel] {
+    min-width: 0;
+}
+
 .site-nav .language-switcher {
     position: static;
     z-index: auto;
-    gap: 0.1rem;
-    height: 1.75rem;
-    padding: 0.1rem 0.25rem;
+    gap: 0.3rem;
+    height: 2.5rem;
+    padding: 0.25rem 0.55rem;
     border-radius: 0.5rem;
-    font-size: 0.6rem;
+    font-size: 0.75rem;
     line-height: 1;
     box-shadow: none;
     flex: 0 0 auto;
 }
 
 .site-nav .language-switcher__icon {
-    width: 0.75rem;
-    height: 0.75rem;
+    width: 1rem;
+    height: 1rem;
 }
 
 .site-nav #language-select {
-    width: 3.65rem;
+    width: 4.1rem;
     min-width: 0;
-    height: 1.4rem;
+    height: 1.8rem;
     padding: 0.05rem 0.75rem 0.05rem 0.05rem;
     font-size: inherit;
+}
+
+.site-nav .portal-header__account .interface-theme-toggle {
+    width: 2.5rem;
+    height: 2.5rem;
 }
 
 .experience-time-list {
@@ -209,20 +315,30 @@ body {
     display: none;
 }
 
-#habitaciones {
+#habitaciones,
+#experiencias,
+#planner,
+#hotel,
+#room-service,
+#historial,
+#historial-experiencias,
+#contacto {
     scroll-margin-top: 8rem;
 }
 
 .hero-shell {
     position: relative;
-    overflow:hidden;
+    /* Sin overflow:hidden: el selector de huéspedes se despliega hacia abajo y quedaba cortado al salir del hero. */
+    overflow: visible;
+    overflow-x: clip;
+    z-index: 30;
     background: linear-gradient(115deg, rgba(9, 20, 32, 0.58), rgba(9, 20, 32, 0.2));
 }
 
 .hero-shell::before {
     content: '';
     position: absolute; 
-    inset: auto -10% -14% auto;
+    inset: auto 0 0 auto;
     width: 260px;
     height: 300px;
     border-radius: 999px;
@@ -462,7 +578,7 @@ body {
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
-    scrollbar-color: #b89f12 #17354f;
+    scrollbar-color: #b89f12 #03271b;
     scrollbar-width: thin;
 }
 
@@ -471,13 +587,36 @@ body {
 }
 
 .booking-modal-scroll::-webkit-scrollbar-track {
-    background: #17354f;
+    background: #03271b;
 }
 
 .booking-modal-scroll::-webkit-scrollbar-thumb {
-    border: 2px solid #17354f;
+    border: 2px solid #03271b;
     border-radius: 999px;
     background: #b89f12;
+}
+
+.booking-modal [data-room-child-age] {
+    background-color: #03271b;
+    color: #ffffff;
+}
+
+.booking-modal [data-room-child-age]:focus-visible {
+    border-color: #34d399;
+    outline: 2px solid rgba(52, 211, 153, 0.45);
+    outline-offset: 1px;
+}
+
+.booking-modal [data-room-child-age] option {
+    background-color: #03271b;
+    color: #ffffff;
+}
+
+.booking-modal [data-room-child-age] option:checked,
+.booking-modal [data-room-child-age] option:hover,
+.booking-modal [data-room-child-age] option:focus {
+    background-color: #034e2b;
+    color: #ffffff;
 }
 
 .booking-modal-card {
@@ -566,17 +705,21 @@ body {
     }
 }
 
-.payment-chip {
+.payment-chip,
+.payment-option {
     border-radius: 16px;
-    border: 1px solid rgba(23, 53, 79, 0.12);
+    border: 1px solid rgba(3, 78, 43, 0.2);
     background: rgba(248, 250, 252, 0.95);
     transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
     will-change: transform;
 }
 
-.payment-chip.is-active {
-    border-color: rgba(8, 78, 55, 0.88);
-    background: rgba(23, 53, 79, 0.08);
+.payment-chip:hover,
+.payment-option:hover,
+.payment-chip.is-active,
+.payment-option.is-active {
+    border-color: rgba(3, 78, 43, 0.88);
+    background: rgba(3, 78, 43, 0.08);
     transform: translate3d(0, -1px, 0);
 }
 
@@ -605,6 +748,7 @@ body {
     .booking-modal,
     .booking-modal-card,
     .payment-chip,
+    .payment-option,
     .guest-stepper {
         animation: none !important;
         transition: none !important;
@@ -651,6 +795,143 @@ body {
 
     .rooms-carousel > [data-room-card] [data-room-select] {
         width: 100%;
+    }
+}
+
+@media (max-width: 1150px) {
+    .portal-header {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .portal-header > a {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .portal-header__navigation {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-content: center;
+        padding-top: 0.35rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .portal-header__account {
+        grid-column: 2;
+        grid-row: 1;
+        justify-content: flex-end;
+    }
+}
+
+@media (max-width: 767px) {
+    .portal-header {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .portal-header > a {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .portal-header__account {
+        grid-column: 1;
+        grid-row: 2;
+        justify-content: flex-start;
+        flex-wrap: nowrap;
+        gap: 0.35rem;
+    }
+
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        flex: 0 0 auto;
+        gap: 0.3rem;
+        padding: 0.45rem 0.55rem;
+        font-size: 0.7rem;
+        line-height: 1;
+        white-space: nowrap;
+    }
+
+    .portal-header__navigation {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-column: 1;
+        grid-row: 3;
+        gap: 0.35rem;
+        overflow: visible;
+    }
+
+    .portal-header__navigation--authenticated {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .portal-header__link {
+        min-width: 0;
+        justify-content: center;
+        padding: 0.55rem 0.35rem;
+        font-size: 0.7rem;
+        line-height: 1.15;
+        text-align: center;
+        white-space: normal;
+    }
+
+    #inicio.hero-shell {
+        padding-top: 15rem;
+    }
+}
+
+@media (max-width: 420px) {
+    .portal-header__account {
+        gap: 0.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-controls {
+        gap: 0.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-theme-toggle,
+    .site-nav .portal-header__account .language-switcher {
+        height: 2.25rem;
+    }
+
+    .site-nav .portal-header__account .interface-theme-toggle {
+        width: 2.25rem;
+    }
+
+    .site-nav .portal-header__account #language-select {
+        width: 3.5rem;
+    }
+
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        gap: 0.25rem;
+        padding: 0.4rem 0.45rem;
+        font-size: 0.68rem;
+    }
+}
+
+@media (max-width: 360px) {
+    .portal-header__account > .portal-auth-link,
+    .portal-header__account > #logoutButton {
+        width: 2.25rem;
+        height: 2.25rem;
+        padding: 0;
+    }
+
+    .portal-header__account > .portal-auth-link > span:not(.portal-auth-icon),
+    .portal-header__account > #logoutButton > span:not(.portal-auth-icon) {
+        display: none;
+    }
+
+    .site-nav .portal-header__account #language-select {
+        width: 3.75rem;
+    }
+}
+
+@media (min-width: 768px) {
+    .rooms-carousel > [data-room-card] {
+        flex: 0 0 380px;
+        width: 380px;
+        min-width: 0;
     }
 }
 .inactivity-modal-overlay {

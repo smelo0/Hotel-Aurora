@@ -8,11 +8,16 @@ const isUserAuthenticated = window.PORTAL_CONFIG.isUserAuthenticated;
 const SCHEDULED_EXPERIENCES = Array.isArray(window.PORTAL_CONFIG.scheduledExperiences)
     ? window.PORTAL_CONFIG.scheduledExperiences
     : [];
-const ROOM_RATE_POLICY = window.PORTAL_CONFIG.roomPricing;
-const guests = { adults: 2, children: 0 };
-const childAges = [];
+// Adultos y menores de edad se eligen por separado; el precio y el límite usan el total de personas.
+const guests = {
+    adults: 2,
+    children: 0,
+    get people() { return this.adults + this.children; },
+};
 const searchState = { checkin: '', checkout: '' };
 const roomCart = [];
+let unavailableSelectedRoomIds = new Set();
+let selectedRoomAvailabilityCheck = null;
 let selectedRoomFilter = 'all';
 let latestAvailableRoomIds = null;
 let availabilitySearchApplied = false;
@@ -53,12 +58,9 @@ let availabilitySearchApplied = false;
     prev.addEventListener('click', () => carousel.scrollBy({ left: -step(), behavior: 'smooth' }));
     next.addEventListener('click', () => carousel.scrollBy({ left: step(), behavior: 'smooth' }));
 
-    carousel.addEventListener('wheel', (e) => {
-        if (Math.abs(e.deltaX) < Math.abs(e.deltaY)) {
-            e.preventDefault();
-            carousel.scrollBy({ left: e.deltaY, behavior: 'auto' });
-        }
-    }, { passive: false });
+    // Se eliminó el listener de "wheel": convertía el scroll vertical en horizontal y bloqueaba
+    // el scroll de la página al pasar el mouse sobre las habitaciones. El carrusel se mueve con
+    // las flechas, arrastrando/trackpad horizontal o Shift + rueda.
 
     function applyFilter(filter){
         selectedRoomFilter = filter.toLowerCase();
@@ -86,6 +88,87 @@ let availabilitySearchApplied = false;
 const $ = (id) => document.getElementById(id);
 
 let activityModalTrigger = null;
+
+function initializePortalNavigation() {
+    const navigationTriggers = Array.from(document.querySelectorAll('[data-portal-navigation]'));
+    const experiencesCatalog = $('experiencias');
+    const experiencePlanner = $('planner');
+    if (experiencesCatalog && experiencePlanner && experiencesCatalog.parentElement === experiencePlanner.parentElement) {
+        experiencesCatalog.parentElement.insertBefore(experiencePlanner, experiencesCatalog);
+    }
+    const panels = Array.from(document.querySelectorAll('[data-portal-panel]'));
+    const views = ['habitaciones', 'experiencias', 'roomservice', 'reservas', 'hotel', 'contacto'];
+    const targetByView = {
+        habitaciones: 'habitaciones',
+        experiencias: 'experiencias',
+        roomservice: 'room-service',
+        reservas: 'historial',
+        hotel: 'hotel',
+        contacto: 'contacto',
+    };
+    const viewByHash = {
+        inicio: 'habitaciones',
+        habitaciones: 'habitaciones',
+        experiencias: 'experiencias',
+        planner: 'experiencias',
+        'historial-experiencias': 'experiencias',
+        'room-service': 'roomservice',
+        historial: 'reservas',
+        hotel: 'hotel',
+        contacto: 'contacto',
+    };
+    if (!navigationTriggers.length || !panels.length) return;
+
+    function showView(view, hash, scrollTarget) {
+        if (!panels.some(panel => panel.dataset.portalPanel === view)) return;
+
+        document.body.classList.remove('portal-view-active');
+        views.forEach(name => document.body.classList.remove(`portal-view-${name}`));
+        document.querySelectorAll('.portal-header__link').forEach(button => {
+            const isActive = button.dataset.portalNavigation === view;
+            button.classList.toggle('is-active', isActive);
+            if (isActive) button.setAttribute('aria-current', 'page');
+            else button.removeAttribute('aria-current');
+        });
+
+        const nextHash = hash || ({
+            habitaciones: '#habitaciones',
+            experiencias: '#planner',
+            roomservice: '#room-service',
+            reservas: '#historial',
+        })[view];
+        if (nextHash && window.location.hash !== nextHash) {
+            window.history.replaceState(null, '', nextHash);
+        }
+
+        window.requestAnimationFrame(() => {
+            const target = scrollTarget ? document.getElementById(scrollTarget) : null;
+            if (target && !target.classList.contains('hidden')) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            } else {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+        });
+    }
+
+    navigationTriggers.forEach(trigger => {
+        trigger.addEventListener('click', event => {
+            event.preventDefault();
+            const view = trigger.dataset.portalNavigation;
+            const href = trigger.getAttribute('href') || '';
+            const scrollTarget = href.startsWith('#')
+                ? href.slice(1)
+                : targetByView[view] || '';
+            const hash = scrollTarget ? href : null;
+            showView(view, hash || `#${scrollTarget}`, scrollTarget);
+        });
+    });
+
+    const initialHash = window.location.hash.slice(1);
+    const initialView = viewByHash[initialHash] || 'habitaciones';
+    const initialTarget = document.getElementById(initialHash) ? initialHash : '';
+    showView(initialView, window.location.hash || null, initialTarget);
+}
 
 function openActivityModal(trigger = null) {
     const modal = $('activityModal');
@@ -128,24 +211,17 @@ function formatCurrency(value) {
     return new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(Number(value || 0));
 }
 
-function nightlyRateForRoom(room, adults, ages) {
-    if (Number.isFinite(room.singleOccupancyPrice) && adults + ages.length === 1) {
-        return Number(room.singleOccupancyPrice);
-    }
-    const includedChildren = Math.max(0, ROOM_RATE_POLICY.standardOccupancy - adults);
-    const additionalChildCount = ages.slice(includedChildren).filter(age => Number(age) > ROOM_RATE_POLICY.freeChildMaxAge).length;
-    return Number(room.price || 0) + additionalChildCount * ROOM_RATE_POLICY.additionalChildSupplement;
-}
-
-function validChildAge(age) {
-    return String(age).trim() !== '' && Number.isInteger(Number(age)) && Number(age) >= 0 && Number(age) <= ROOM_RATE_POLICY.maxChildAge;
+function nightlyRateForRoom(room, people) {
+    return Number(room.price || 0);
 }
 
 function calculateBookingNightlyRate() {
     return roomCart.reduce((total, room) => {
-        const occupancy = roomCart.length > 1 ? roomGuests[room.id] : guests;
-        const ages = roomCart.length > 1 ? (occupancy?.ages || []) : childAges;
-        return total + nightlyRateForRoom(room, occupancy?.adults || 1, ages);
+        const allocation = roomGuests[room.id];
+        const people = roomCart.length > 1 && allocation
+            ? allocation.adults + allocation.children.length
+            : guests.people;
+        return total + nightlyRateForRoom(room, people);
     }, 0);
 }
 
@@ -180,8 +256,24 @@ function currentSearchIsReady() {
     return searchState.checkin !== '' && searchState.checkout !== '';
 }
 
+function leerPagoSimulado(metodo) {
+    if (metodo === 'TransferenciaSim') {
+        const banco = $('simBanco')?.value || '';
+        return banco ? { tipo: 'transferencia', banco } : { error: 'Selecciona un banco para la transferencia.' };
+    }
+    const titular = $('simCardName')?.value.trim() || '';
+    const numero = ($('simCardNumber')?.value || '').replace(/\D/g, '');
+    const vencimiento = $('simCardExpiry')?.value.trim() || '';
+    const cvc = $('simCardCvc')?.value.trim() || '';
+    if (!titular || numero.length < 13 || !/^\d{2}\/\d{2}$/.test(vencimiento) || cvc.length < 3) {
+        return { error: 'Completa los datos de la tarjeta.' };
+    }
+    return { tipo: 'tarjeta', titular, numero, vencimiento, cvc };
+}
+
 function normalizePaymentMethod(method) {
     const value = String(method || '').trim();
+    if (value === 'TarjetaSim' || value === 'TransferenciaSim') return value;
     const normalized = value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     if (normalized.includes('recepcion')) return 'Recepción';
     if (normalized.includes('transferencia') || normalized.includes('pse')) return 'Transferencia';
@@ -240,10 +332,29 @@ function initializeCalendar() {
     trigger.addEventListener('click', () => bookingCalendar.open());
 }
 
-// ---- Capacidad por habitación y límites de huéspedes ----
-// Los límites de cada tipo de habitación llegan en los data-room-max-* de su tarjeta (se definen en configuracion/capacidad_habitaciones.php).
-const MAX_ROOM_CAPACITY = { adults: 4, children: 4, people: 5 }; // capacidad máxima mientras no haya habitaciones elegidas
-const roomGuests = {}; // id de habitación -> { adults, children, ages } (solo cuando hay 2 o más habitaciones)
+// ---- Capacidad por habitación y límite de personas ----
+// El límite de cada tipo de habitación llega en el data-room-max-people de su tarjeta (se define en configuracion/capacidad_habitaciones.php).
+// Mientras no haya habitaciones elegidas, el límite sale de las tarjetas: el mínimo y el máximo entre todas las habitaciones.
+function capacityRangeFromCards() {
+    const values = Array.from(document.querySelectorAll('[data-room-add][data-room-max-people]'))
+        .map(button => Number(button.dataset.roomMaxPeople))
+        .filter(value => Number.isFinite(value) && value > 0);
+    if (values.length === 0) return { min: 1, max: 1 };
+    return { min: Math.min(...values), max: Math.max(...values) };
+}
+const roomGuests = {};
+
+function guestsText() {
+    const { adults, children } = guests;
+    return `${adults} ${adults === 1 ? 'adulto' : 'adultos'}, ${children} ${children === 1 ? 'menor de edad' : 'menores de edad'}`;
+}
+
+// Ajusta el total de personas (por ejemplo al repartirlas entre habitaciones): si baja se quitan niños primero; si sube se suman adultos.
+function setTotalPeople(total) {
+    while (guests.people > total && guests.children > 0) guests.children--;
+    while (guests.people > total && guests.adults > 1) guests.adults--;
+    while (guests.people < total) guests.adults++;
+}
 
 function limitsText(people) {
     return `máximo ${people} personas`;
@@ -254,75 +365,89 @@ function escapeGuestText(value) {
 }
 
 function guestLimits() {
-    if (roomCart.length === 0) return { ...MAX_ROOM_CAPACITY, rooms: 0 };
+    if (roomCart.length === 0) return { people: capacityRangeFromCards().max, rooms: 0 };
     return roomCart.reduce((total, room) => ({
-        adults: total.adults + room.maxAdults,
-        children: total.children + room.maxChildren,
         people: total.people + room.maxPeople,
         rooms: total.rooms + 1,
-    }), { adults: 0, children: 0, people: 0, rooms: 0 });
+    }), { people: 0, rooms: 0 });
 }
 
 function clampGuestsToLimits() {
     const limits = guestLimits();
-    const minAdults = Math.max(1, limits.rooms); // cada habitación necesita al menos un adulto
-    guests.adults = Math.min(Math.max(guests.adults, minAdults), Math.max(limits.adults, minAdults));
-    guests.children = Math.min(Math.max(guests.children, 0), limits.children);
-    while (guests.adults + guests.children > limits.people && guests.children > 0) guests.children--;
-    while (guests.adults + guests.children > limits.people && guests.adults > minAdults) guests.adults--;
+    const min = Math.max(1, limits.rooms); // cada habitación necesita al menos una persona
+    guests.adults = Math.max(1, guests.adults);
+    guests.children = Math.max(0, guests.children);
+    setTotalPeople(Math.min(Math.max(guests.people, min), Math.max(limits.people, min)));
 }
 
-function updateGuestSummary() {
+function updateGuestSummary(updateRoomVisibility = true) {
     const limits = guestLimits();
-    const total = guests.adults + guests.children;
+    const min = Math.max(1, limits.rooms);
     if ($('adultsValue')) $('adultsValue').innerText = String(guests.adults);
     if ($('childrenValue')) $('childrenValue').innerText = String(guests.children);
-    if ($('guestSummary')) $('guestSummary').innerText = `${guests.adults} adultos, ${guests.children} niños`;
-    if ($('adultsMinus')) $('adultsMinus').disabled = guests.adults <= Math.max(1, limits.rooms);
-    if ($('childrenMinus')) $('childrenMinus').disabled = guests.children <= 0;
-    if ($('adultsPlus')) $('adultsPlus').disabled = guests.adults >= limits.adults || total >= limits.people;
-    if ($('childrenPlus')) $('childrenPlus').disabled = guests.children >= limits.children || total >= limits.people;
+    if ($('guestSummary')) $('guestSummary').innerText = guestsText();
+    if ($('adultsMinus')) $('adultsMinus').disabled = guests.adults <= 1 || guests.people <= min;
+    if ($('childrenMinus')) $('childrenMinus').disabled = guests.children <= 0 || guests.people <= min;
+    if ($('adultsPlus')) $('adultsPlus').disabled = guests.people >= limits.people;
+    if ($('childrenPlus')) $('childrenPlus').disabled = guests.people >= limits.people;
     if ($('guestLimitHint')) {
+        const range = capacityRangeFromCards();
         $('guestLimitHint').innerText = limits.rooms === 0
-            ? `Cada habitación admite ${limitsText(limits.people)}. Si viajan más, agrega otra habitación.`
+            ? (range.min === range.max
+                ? `Cada habitación admite ${limitsText(range.max)}. Si viajan más, agrega otra habitación.`
+                : '')
             : limits.rooms === 1
                 ? `La habitación elegida admite ${limitsText(limits.people)}.`
-                : `Tus ${limits.rooms} habitaciones admiten ${limitsText(limits.people)} en total. Cada habitación necesita al menos un adulto.`;
+                : `Tus ${limits.rooms} habitaciones admiten ${limitsText(limits.people)} en total. Cada habitación necesita al menos una persona.`;
     }
-    if ($('modalGuests')) $('modalGuests').innerText = `${guests.adults} adultos, ${guests.children} niños`;
-    if (availabilitySearchApplied) applyRoomVisibility();
+    if ($('modalGuests')) $('modalGuests').innerText = guestsText();
+    if (availabilitySearchApplied && updateRoomVisibility) applyRoomVisibility();
 }
 
-// Reparte los huéspedes entre las habitaciones: un adulto en cada una y el resto de forma pareja, respetando sus límites.
+// Reparte primero un adulto por habitación y asigna el resto sin superar cada capacidad.
 function defaultRoomGuests() {
     const distribution = {};
-    roomCart.forEach(room => { distribution[room.id] = { adults: 1, children: 0, ages: [] }; });
-    const hasSpace = (room, kind) => {
-        const d = distribution[room.id];
-        return d.adults + d.children < room.maxPeople && (kind === 'adults' ? d.adults < room.maxAdults : d.children < room.maxChildren);
-    };
-    const spread = (kind, amount) => {
-        let placed = true;
-        while (amount > 0 && placed) {
-            placed = false;
-            for (const room of roomCart) {
-                if (amount > 0 && hasSpace(room, kind)) { distribution[room.id][kind]++; amount--; placed = true; }
+    roomCart.forEach(room => { distribution[room.id] = { adults: 1, children: [] }; });
+    let remainingAdults = guests.adults - roomCart.length;
+    let remainingChildren = guests.children;
+    while (remainingAdults > 0) {
+        let placed = false;
+        for (const room of roomCart) {
+            const guestsInRoom = distribution[room.id];
+            if (remainingAdults > 0 && guestsInRoom.adults + guestsInRoom.children.length < room.maxPeople) {
+                guestsInRoom.adults++;
+                remainingAdults--;
+                placed = true;
             }
         }
-    };
-    spread('adults', guests.adults - roomCart.length);
-    spread('children', guests.children);
-    roomCart.forEach(room => {
-        distribution[room.id].ages = Array.from({ length: distribution[room.id].children }, () => '');
-    });
+        if (!placed) break;
+    }
+    while (remainingChildren > 0) {
+        let placed = false;
+        for (const room of roomCart) {
+            const guestsInRoom = distribution[room.id];
+            if (remainingChildren > 0 && guestsInRoom.adults + guestsInRoom.children.length < room.maxPeople) {
+                guestsInRoom.children.push('');
+                remainingChildren--;
+                placed = true;
+            }
+        }
+        if (!placed) break;
+    }
     return distribution;
 }
 
 function ensureRoomGuests() {
     const ids = roomCart.map(room => room.id);
     const sameRooms = ids.length === Object.keys(roomGuests).length && ids.every(id => roomGuests[id]);
-    const sum = kind => ids.reduce((total, id) => total + (roomGuests[id] ? roomGuests[id][kind] : 0), 0);
-    if (!sameRooms || sum('adults') !== guests.adults || sum('children') !== guests.children) {
+    const validDistribution = sameRooms && ids.every(id =>
+        Number.isInteger(roomGuests[id].adults)
+        && roomGuests[id].adults >= 1
+        && Array.isArray(roomGuests[id].children)
+    );
+    const adults = validDistribution ? ids.reduce((sum, id) => sum + roomGuests[id].adults, 0) : 0;
+    const children = validDistribution ? ids.reduce((sum, id) => sum + roomGuests[id].children.length, 0) : 0;
+    if (!validDistribution || adults !== guests.adults || children !== guests.children) {
         Object.keys(roomGuests).forEach(key => delete roomGuests[key]);
         Object.assign(roomGuests, defaultRoomGuests());
     }
@@ -332,54 +457,42 @@ function ensureRoomGuests() {
 function validateGuestsForRooms() {
     if (roomCart.length === 0) return '';
     const limitText = room => `${room.name} admite ${limitsText(room.maxPeople)}.`;
-    if (roomCart.length === 1) {
-        const room = roomCart[0];
-        if (guests.adults > room.maxAdults || guests.children > room.maxChildren || guests.adults + guests.children > room.maxPeople) {
-            return limitText(room);
-        }
-        return childAges.length !== guests.children || childAges.some(age => !validChildAge(age))
-            ? 'Indica la edad de cada niño para calcular la tarifa correcta.' : '';
-    }
     ensureRoomGuests();
-    let sumAdults = 0;
-    let sumChildren = 0;
+    let adults = 0;
+    let children = 0;
     for (const room of roomCart) {
         const d = roomGuests[room.id];
         if (!d) return 'Indica cuántas personas habrá en cada habitación.';
+        const people = d.adults + d.children.length;
         if (d.adults < 1) return `${room.name} necesita al menos un adulto.`;
-        if (d.adults > room.maxAdults || d.children > room.maxChildren || d.adults + d.children > room.maxPeople) return limitText(room);
-        if (d.ages.length !== d.children || d.ages.some(age => !validChildAge(age))) {
-            return `Indica la edad de cada niño en ${room.name}.`;
-        }
-        sumAdults += d.adults;
-        sumChildren += d.children;
+        if (people > room.maxPeople) return limitText(room);
+        if (d.children.some(age => age === '')) return `Selecciona la edad de cada menor de edad en ${room.name}.`;
+        adults += d.adults;
+        children += d.children.length;
     }
-    return sumAdults !== guests.adults || sumChildren !== guests.children
-        ? 'El reparto por habitación no coincide con el total de huéspedes.' : '';
+    return adults !== guests.adults || children !== guests.children
+        ? 'El reparto por habitación no coincide con el total de adultos y menores de edad.'
+        : '';
 }
 
 function refreshRoomGuestsEditor() {
-    const hint = $('modalRoomGuestsHint');
     roomCart.forEach(room => {
         const d = roomGuests[room.id];
         if (!d) return;
-        const total = d.adults + d.children;
-        const set = (kind, value, minusDisabled, plusDisabled) => {
-            const valueNode = document.querySelector(`[data-room-guest-value="${room.id}|${kind}"]`);
-            if (valueNode) valueNode.textContent = String(value);
-            const minus = document.querySelector(`[data-room-guest="${room.id}|${kind}|-1"]`);
-            const plus = document.querySelector(`[data-room-guest="${room.id}|${kind}|1"]`);
-            if (minus) minus.disabled = minusDisabled;
-            if (plus) plus.disabled = plusDisabled;
-        };
-        set('adults', d.adults, d.adults <= 1, d.adults >= room.maxAdults || total >= room.maxPeople);
-        set('children', d.children, d.children <= 0, d.children >= room.maxChildren || total >= room.maxPeople);
+        const people = d.adults + d.children.length;
+        const adultsValue = document.querySelector(`[data-room-guest-value="${room.id}|adults"]`);
+        const childrenValue = document.querySelector(`[data-room-guest-value="${room.id}|children"]`);
+        const adultsMinus = document.querySelector(`[data-room-guest="${room.id}|adults|-1"]`);
+        const adultsPlus = document.querySelector(`[data-room-guest="${room.id}|adults|1"]`);
+        const childrenMinus = document.querySelector(`[data-room-guest="${room.id}|children|-1"]`);
+        const childrenPlus = document.querySelector(`[data-room-guest="${room.id}|children|1"]`);
+        if (adultsValue) adultsValue.textContent = String(d.adults);
+        if (childrenValue) childrenValue.textContent = String(d.children.length);
+        if (adultsMinus) adultsMinus.disabled = d.adults <= 1;
+        if (adultsPlus) adultsPlus.disabled = people >= room.maxPeople;
+        if (childrenMinus) childrenMinus.disabled = d.children.length <= 0;
+        if (childrenPlus) childrenPlus.disabled = people >= room.maxPeople;
     });
-    if (hint) {
-        const problem = validateGuestsForRooms();
-        hint.textContent = problem || `La tarifa cubre hasta 4 huéspedes; se permite 1 niño adicional de 0 a 12 años por habitación.`;
-        hint.classList.toggle('text-rose-300', Boolean(problem));
-    }
     calcularTotalesCobro(calculateNights());
 }
 
@@ -387,96 +500,191 @@ function renderRoomGuestsEditor() {
     const box = $('modalRoomGuests');
     const list = $('modalRoomGuestsList');
     if (!box || !list) return;
-    if (roomCart.length < 2) { box.classList.add('hidden'); return; }
+    if (roomCart.length === 0) { box.classList.add('hidden'); return; }
     ensureRoomGuests();
-    const stepper = (roomId, kind, label) => `
-        <div class="flex items-center justify-between rounded-xl bg-white/10 px-3 py-2">
-            <span class="text-xs font-bold">${label}</span>
-            <span class="flex items-center gap-2">
-                <button type="button" data-room-guest="${roomId}|${kind}|-1" class="h-7 w-7 rounded-full bg-white/15 text-sm font-black text-white hover:bg-white/25 disabled:opacity-30" aria-label="Quitar ${label.toLowerCase()}">-</button>
-                <span data-room-guest-value="${roomId}|${kind}" class="min-w-[18px] text-center text-sm font-black">0</span>
-                <button type="button" data-room-guest="${roomId}|${kind}|1" class="h-7 w-7 rounded-full bg-white/15 text-sm font-black text-white hover:bg-white/25 disabled:opacity-30" aria-label="Agregar ${label.toLowerCase()}">+</button>
-            </span>
-        </div>`;
-    const ageFields = room => roomGuests[room.id].ages.map((age, index) => `
-        <label class="block text-xs font-bold text-white/70">Edad del niño ${index + 1}
-            <select data-room-child-age="${room.id}|${index}" required class="mt-1 w-full rounded-lg border border-white/15 bg-[#17354f] px-3 py-2 text-sm text-white">
-                <option value="" ${age === '' ? 'selected' : ''}>Selecciona edad</option>
-                ${Array.from({ length: ROOM_RATE_POLICY.maxChildAge + 1 }, (_, childAge) => `<option value="${childAge}" ${age !== '' && Number(age) === childAge ? 'selected' : ''}>${childAge} ${childAge === 1 ? 'año' : 'años'}</option>`).join('')}
-            </select>
-        </label>`).join('');
-    list.innerHTML = roomCart.map(room => `
-        <div class="rounded-2xl border border-white/10 bg-white/5 p-3">
-            <p class="text-sm font-black">${escapeGuestText(room.name)}</p>
-            <p class="text-[11px] text-white/55">${limitsText(room.maxPeople).replace(/^m/, 'M')}</p>
-            <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">${stepper(room.id, 'adults', 'Adultos')}${stepper(room.id, 'children', 'Niños')}</div>
-            <div class="mt-3 grid gap-2 sm:grid-cols-2">${ageFields(room)}</div>
-        </div>`).join('');
+    list.innerHTML = roomCart.map(room => {
+        const guestState = roomGuests[room.id];
+        const roomName = escapeGuestText(room.name);
+        const childAges = guestState.children.map((age, index) => `
+            <label class="block text-xs font-bold text-white/75">
+                <span class="mb-1 block">Edad del menor de edad ${index + 1}</span>
+                <select data-room-child-age="${room.id}|${index}" class="w-full rounded-lg border border-white/15 bg-[#03271b] px-3 py-2 text-sm text-white">
+                    <option value="">Selecciona edad</option>
+                    ${Array.from({ length: 18 }, (_, childAge) => `<option value="${childAge}" ${String(childAge) === String(age) ? 'selected' : ''}>${childAge} ${childAge === 1 ? 'año' : 'años'}</option>`).join('')}
+                </select>
+            </label>`).join('');
+        return `
+            <div class="rounded-2xl border border-white/10 bg-white/5 p-3">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <p class="text-sm font-black">${roomName}</p>
+                        <p class="text-[11px] text-white/55">${limitsText(room.maxPeople).replace(/^m/, 'M')}</p>
+                    </div>
+                    <button type="button" data-remove-selected-room="${room.id}" class="rounded-full bg-white/10 p-1 text-white/70 transition hover:bg-rose-500/20 hover:text-rose-300" aria-label="Quitar ${roomName} de la reserva" title="Quitar habitación">
+                        <span class="material-symbols-outlined block text-lg pointer-events-none">close</span>
+                    </button>
+                </div>
+                ${unavailableSelectedRoomIds.has(room.id) ? `<p class="mt-2 text-xs font-bold leading-5 text-rose-300">${roomName} ya está reservada para las fechas seleccionadas. Quítala y elige otra habitación disponible.</p>` : ''}
+                <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    ${['adults', 'children'].map((type, index) => {
+                        const label = index === 0 ? 'Adultos' : 'Menores de edad';
+                        const ariaLabel = index === 0 ? 'adulto' : 'menor de edad';
+                        return `<div class="flex items-center justify-between rounded-xl bg-white/10 px-3 py-2">
+                            <span class="text-xs font-bold">${label}</span>
+                            <span class="flex items-center gap-2">
+                                <button type="button" data-room-guest="${room.id}|${type}|-1" class="h-7 w-7 rounded-full bg-white/15 text-sm font-black text-white hover:bg-white/25 disabled:opacity-30" aria-label="Quitar ${ariaLabel}">-</button>
+                                <span data-room-guest-value="${room.id}|${type}" class="min-w-[18px] text-center text-sm font-black">0</span>
+                                <button type="button" data-room-guest="${room.id}|${type}|1" class="h-7 w-7 rounded-full bg-white/15 text-sm font-black text-white hover:bg-white/25 disabled:opacity-30" aria-label="Agregar ${ariaLabel}">+</button>
+                            </span>
+                        </div>`;
+                    }).join('')}
+                </div>
+                ${childAges ? `<div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">${childAges}</div>` : ''}
+            </div>`;
+    }).join('');
     box.classList.remove('hidden');
     refreshRoomGuestsEditor();
 }
 
-function renderSingleRoomChildAges() {
-    const box = $('modalSingleRoomChildAges');
-    const list = $('modalSingleRoomChildAgesList');
-    if (!box || !list) return;
-    if (roomCart.length !== 1 || guests.children === 0) {
-        box.classList.add('hidden');
-        return;
-    }
+async function refreshSelectedRoomAvailability() {
+    if (selectedRoomAvailabilityCheck) return selectedRoomAvailabilityCheck;
+    if (roomCart.length === 0) return true;
 
-    while (childAges.length < guests.children) childAges.push('');
-    childAges.length = guests.children;
-    list.innerHTML = childAges.map((age, index) => `
-        <label class="block text-xs font-bold text-white/70">Edad del niño ${index + 1}
-            <select data-single-child-age="${index}" required class="mt-1 w-full rounded-lg border border-white/15 bg-[#17354f] px-3 py-2 text-sm text-white">
-                <option value="" ${age === '' ? 'selected' : ''}>Selecciona edad</option>
-                ${Array.from({ length: ROOM_RATE_POLICY.maxChildAge + 1 }, (_, childAge) => `<option value="${childAge}" ${age !== '' && Number(age) === childAge ? 'selected' : ''}>${childAge} ${childAge === 1 ? 'año' : 'años'}</option>`).join('')}
-            </select>
-        </label>`).join('');
-    box.classList.remove('hidden');
+    selectedRoomAvailabilityCheck = (async () => {
+        const hint = $('modalRoomGuestsHint');
+        if (hint) {
+            hint.textContent = 'Verificando disponibilidad de las habitaciones...';
+            hint.className = 'mt-3 text-xs font-bold leading-5 text-white/70';
+        }
+
+        const formData = new FormData();
+        formData.append('accion', 'buscar_disponibilidad');
+        formData.append('checkin', searchState.checkin);
+        formData.append('checkout', searchState.checkout);
+        formData.append('personas', '1');
+
+        try {
+            const response = await fetch('controladores/portal_huesped.php', {
+                method: 'POST',
+                body: formData,
+                headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin'
+            });
+            const result = await readJsonSafely(response);
+            if (!response.ok || result.status !== 'exito') {
+                throw new Error(result.mensaje || 'No se pudo consultar la disponibilidad.');
+            }
+            if (!Array.isArray(result.habitaciones_disponibles_ids)) {
+                throw new Error('La respuesta de disponibilidad no es válida.');
+            }
+
+            const availableIds = new Set(result.habitaciones_disponibles_ids.map(Number));
+            unavailableSelectedRoomIds = new Set(
+                roomCart.filter(room => !availableIds.has(Number(room.id))).map(room => room.id)
+            );
+            renderRoomGuestsEditor();
+
+            const unavailableRooms = roomCart.filter(room => unavailableSelectedRoomIds.has(room.id));
+            if (hint) {
+                if (unavailableRooms.length > 0) {
+                    hint.textContent = `No disponibles: ${unavailableRooms.map(room => room.name).join(', ')}. Quítalas y selecciona otras habitaciones.`;
+                    hint.className = 'mt-3 text-xs font-bold leading-5 text-rose-300';
+                } else {
+                    hint.textContent = '';
+                    hint.className = 'mt-3 text-xs font-bold leading-5 text-white/70';
+                }
+            }
+            return unavailableRooms.length === 0;
+        } catch (error) {
+            if (hint) {
+                hint.textContent = `No se pudo verificar la disponibilidad. ${error.message}`;
+                hint.className = 'mt-3 text-xs font-bold leading-5 text-rose-300';
+            }
+            return false;
+        }
+    })();
+
+    try {
+        return await selectedRoomAvailabilityCheck;
+    } finally {
+        selectedRoomAvailabilityCheck = null;
+    }
 }
 
-function changeRoomGuest(roomId, kind, delta) {
+function removeSelectedRoom(roomId) {
+    const roomIndex = roomCart.findIndex(room => room.id === roomId);
+    if (roomIndex < 0) return;
+
+    roomCart.splice(roomIndex, 1);
+    delete roomGuests[roomId];
+    unavailableSelectedRoomIds.delete(roomId);
+
+    const roomButton = Array.from(document.querySelectorAll('[data-room-add]'))
+        .find(button => Number(button.dataset.roomId) === roomId);
+    if (roomButton) {
+        roomButton.classList.remove('bg-emerald-600', 'text-white');
+        const label = roomButton.querySelector('[data-room-add-label]');
+        if (label) label.textContent = 'Agregar';
+    }
+
+    if (roomCart.length > 0) {
+        guests.adults = roomCart.reduce((total, room) => total + roomGuests[room.id].adults, 0);
+        guests.children = roomCart.reduce((total, room) => total + roomGuests[room.id].children.length, 0);
+    }
+
+    selectedReservation.roomIds = roomCart.map(room => room.id);
+    selectedReservation.roomId = roomCart[0]?.id || 0;
+    selectedReservation.roomQuantity = roomCart.length;
+    selectedReservation.roomName = roomCart.length === 1
+        ? roomCart[0].name
+        : `${roomCart.length} habitaciones seleccionadas`;
+
+    renderRoomCart();
+    if (roomCart.length === 0) {
+        closeBookingModal();
+        return;
+    }
+    if ($('modalRoomName')) $('modalRoomName').textContent = selectedReservation.roomName;
+    renderRoomGuestsEditor();
+}
+
+function changeRoomGuest(roomId, type, delta) {
     const room = roomCart.find(r => r.id === roomId);
     const d = roomGuests[roomId];
     if (!room || !d) return;
-    const total = d.adults + d.children;
-    const next = d[kind] + delta;
-    if (kind === 'adults' && (next < 1 || next > room.maxAdults)) return;
-    if (kind === 'children' && (next < 0 || next > room.maxChildren)) return;
-    if (delta > 0 && total >= room.maxPeople) return;
-    d[kind] = next;
-    if (kind === 'children') {
-        if (delta > 0) d.ages.push('');
-        else d.ages.pop();
+    const people = d.adults + d.children.length;
+    if (type === 'adults') {
+        if (delta < 0 && d.adults <= 1) return;
+        if (delta > 0 && people >= room.maxPeople) return;
+        d.adults += delta;
+    } else if (type === 'children') {
+        if (delta < 0 && d.children.length <= 0) return;
+        if (delta > 0 && people >= room.maxPeople) return;
+        if (delta > 0) d.children.push('');
+        else d.children.pop();
+    } else {
+        return;
     }
-    guests.adults = roomCart.reduce((sum, r) => sum + roomGuests[r.id].adults, 0);
-    guests.children = roomCart.reduce((sum, r) => sum + roomGuests[r.id].children, 0);
-    updateGuestSummary();
+    guests.adults = roomCart.reduce((sum, selectedRoom) => sum + roomGuests[selectedRoom.id].adults, 0);
+    guests.children = roomCart.reduce((sum, selectedRoom) => sum + roomGuests[selectedRoom.id].children.length, 0);
+    updateGuestSummary(false);
     renderRoomGuestsEditor();
 }
 
 document.addEventListener('click', event => {
     const button = event.target.closest('[data-room-guest]');
     if (!button || button.disabled) return;
-    const [roomId, kind, delta] = button.dataset.roomGuest.split('|');
-    changeRoomGuest(Number(roomId), kind, Number(delta));
+    const [roomId, type, delta] = button.dataset.roomGuest.split('|');
+    changeRoomGuest(Number(roomId), type, Number(delta));
 });
 
 document.addEventListener('change', event => {
-    const roomAge = event.target.closest('[data-room-child-age]');
-    if (roomAge) {
-        const [roomId, index] = roomAge.dataset.roomChildAge.split('|').map(Number);
-        if (roomGuests[roomId]) roomGuests[roomId].ages[index] = roomAge.value;
-        calcularTotalesCobro(calculateNights());
-        return;
-    }
-    const singleAge = event.target.closest('[data-single-child-age]');
-    if (singleAge) {
-        childAges[Number(singleAge.dataset.singleChildAge)] = singleAge.value;
-        calcularTotalesCobro(calculateNights());
-    }
+    const select = event.target.closest('[data-room-child-age]');
+    if (!select) return;
+    const [roomId, childIndex] = select.dataset.roomChildAge.split('|').map(Number);
+    const childAges = roomGuests[roomId]?.children;
+    if (!childAges || !Number.isInteger(childIndex) || childIndex < 0 || childIndex >= childAges.length) return;
+    childAges[childIndex] = select.value;
 });
 
 function toggleGuestPopover(forceState = null) {
@@ -491,16 +699,13 @@ function toggleGuestPopover(forceState = null) {
 
 function changeGuest(type, delta) {
     const limits = guestLimits();
-    const min = type === 'adults' ? Math.max(1, limits.rooms) : 0;
-    const max = type === 'adults' ? limits.adults : limits.children;
-    const otherTotal = type === 'adults' ? guests.children : guests.adults;
-    let next = Math.min(Math.max(min, guests[type] + delta), max);
-    if (next + otherTotal > limits.people) next = Math.max(min, limits.people - otherTotal);
-    guests[type] = next;
-    if (type === 'children') {
-        while (childAges.length < next) childAges.push('');
-        childAges.length = next;
-    }
+    const minTotal = Math.max(1, limits.rooms);
+    const nextTotal = guests.people + delta;
+    if (delta > 0 && nextTotal > limits.people) return;
+    if (delta < 0 && nextTotal < minTotal) return;
+    if (type === 'adults' && guests.adults + delta < 1) return;
+    if (type === 'children' && guests.children + delta < 0) return;
+    guests[type] += delta;
     updateGuestSummary();
 }
 
@@ -537,11 +742,8 @@ function applyRoomVisibility() {
             : 1;
         const dateAvailable = !availabilitySearchApplied || availableCount > 0;
         const addButton = card.querySelector('[data-room-add]');
-        const fitsGuests = !availabilitySearchApplied || (
-            guests.adults <= Number(addButton?.dataset.roomMaxAdults || 0)
-            && guests.children <= Number(addButton?.dataset.roomMaxChildren || 0)
-            && guests.adults + guests.children <= Number(addButton?.dataset.roomMaxPeople || 0)
-        );
+        const fitsGuests = !availabilitySearchApplied
+            || guests.people <= Number(addButton?.dataset.roomMaxPeople || 0);
         const type = (card.getAttribute('data-room-type') || 'otra').toLowerCase();
         const typeMatches = selectedRoomFilter === 'all'
             || type.includes(selectedRoomFilter)
@@ -604,8 +806,7 @@ async function searchAvailability(showFeedback = true) {
     formData.append('accion', 'buscar_disponibilidad');
     formData.append('checkin', searchState.checkin);
     formData.append('checkout', searchState.checkout);
-    formData.append('adultos', String(guests.adults));
-    formData.append('ninos', String(guests.children));
+    formData.append('personas', String(guests.people));
 
     if (button) { button.disabled = true; button.innerText = 'Buscando disponibilidad...'; }
 
@@ -655,13 +856,8 @@ function toggleRoomInCart(button) {
             id,
             name: button.dataset.roomName || `Habitación ${id}`,
             price: Number(button.dataset.roomPrice || 0),
-            singleOccupancyPrice: button.dataset.roomSingleOccupancyPrice === ''
-                ? null
-                : Number(button.dataset.roomSingleOccupancyPrice),
             type: button.dataset.roomType || '',
-            maxPeople: Number(button.dataset.roomMaxPeople || MAX_ROOM_CAPACITY.people),
-            maxAdults: Number(button.dataset.roomMaxAdults || MAX_ROOM_CAPACITY.adults),
-            maxChildren: Number(button.dataset.roomMaxChildren || MAX_ROOM_CAPACITY.children),
+            maxPeople: Number(button.dataset.roomMaxPeople || capacityRangeFromCards().max),
         });
         button.classList.add('bg-emerald-600', 'text-white');
         if (labelSpan) labelSpan.textContent = 'Quitar';
@@ -677,7 +873,7 @@ function renderRoomCart() {
     const summary = $('roomCartSummary');
     if (!cart || !summary) return;
     if (roomCart.length === 0) { cart.classList.add('hidden'); return; }
-    summary.textContent = `${roomCart.length} habitación${roomCart.length > 1 ? 'es' : ''} · tarifa ajustada a la ocupación`;
+    summary.textContent = `${roomCart.length} habitación${roomCart.length > 1 ? 'es' : ''}`;
     cart.classList.remove('hidden');
 }
 
@@ -731,9 +927,9 @@ function openBookingModalForCart(sourceButton = null) {
     if ($('modalRoomName')) $('modalRoomName').innerText = selectedReservation.roomName;
     if ($('modalCheckin')) $('modalCheckin').innerText = searchState.checkin;
     if ($('modalCheckout')) $('modalCheckout').innerText = searchState.checkout;
-    if ($('modalGuests')) $('modalGuests').innerText = `${guests.adults} adultos, ${guests.children} niños`;
+    if ($('modalGuests')) $('modalGuests').innerText = guestsText();
+    unavailableSelectedRoomIds = new Set();
     renderRoomGuestsEditor();
-    renderSingleRoomChildAges();
     calcularTotalesCobro(nights);
     if ($('modalFeedback')) $('modalFeedback').className = 'mt-4 hidden text-sm font-bold';
 
@@ -743,6 +939,7 @@ function openBookingModalForCart(sourceButton = null) {
         modal.style.display = 'flex';
         document.body.classList.add('overflow-hidden');
     }
+    void refreshSelectedRoomAvailability();
 }
 
 function closeBookingModal() {
@@ -771,7 +968,17 @@ document.querySelectorAll('input[name="hospedaje_a_nombre_de"]').forEach(radio =
 async function processReservationPayment() {
     const feedback = document.getElementById('modalFeedback');
     const btn = document.getElementById('confirmBookingBtn');
-    const metodoPago = normalizePaymentMethod(selectedReservation.payment);
+    // El método sale del botón que el huésped ve seleccionado; sin selección no se abre ningún pago.
+    const chipActivo = document.querySelector('[data-payment].is-active');
+    if (!chipActivo) {
+        if (feedback) {
+            feedback.className = 'mt-4 text-sm font-bold text-rose-400 block';
+            feedback.innerText = 'Selecciona un método de pago.';
+            feedback.classList.remove('hidden');
+        }
+        return;
+    }
+    const metodoPago = normalizePaymentMethod(chipActivo.dataset.payment);
     selectedReservation.payment = metodoPago;
 
     if (!selectedReservation.roomId || !searchState.checkin || !searchState.checkout) {
@@ -782,6 +989,7 @@ async function processReservationPayment() {
         }
         return;
     }
+    if (!await refreshSelectedRoomAvailability()) return;
     // Se valida el límite de personas ANTES de cobrar: si no cabe, no se abre el pago.
     const guestsProblem = validateGuestsForRooms();
     if (guestsProblem) {
@@ -805,10 +1013,24 @@ async function processReservationPayment() {
         return;
     }
 
+    const esSimulado = metodoPago === 'TarjetaSim' || metodoPago === 'TransferenciaSim';
+    let datosSimulados = null;
+    if (esSimulado) {
+        datosSimulados = leerPagoSimulado(metodoPago);
+        if (datosSimulados.error) {
+            if (feedback) {
+                feedback.className = 'mt-4 text-sm font-bold text-rose-400 block';
+                feedback.innerText = datosSimulados.error;
+                feedback.classList.remove('hidden');
+            }
+            return;
+        }
+    }
+
     const confirmation = await Swal.fire({
         icon: 'question',
         title: '¿Confirmas esta reserva?',
-        text: `${selectedReservation.roomName} · ${searchState.checkin} al ${searchState.checkout} · Hospedaje a nombre de ${titularHospedaje === 'otra_persona' ? nombreHuespedAlternativo : 'tu cuenta'} · Total: ${formatCurrency(selectedReservation.montoTotal)}. La disponibilidad se validará nuevamente antes de guardar.`,
+        text: `${selectedReservation.roomName} · ${searchState.checkin} al ${searchState.checkout} · Hospedaje a nombre de ${titularHospedaje === 'otra_persona' ? nombreHuespedAlternativo : 'tu cuenta'} · A pagar ahora (${selectedReservation.porcentajePago}%): ${formatCurrency(selectedReservation.montoAPagar)} · Total de la reserva: ${formatCurrency(selectedReservation.montoTotal)}.${selectedReservation.porcentajePago < 100 ? ' El saldo se paga en recepción.' : ''} La disponibilidad se validará nuevamente antes de guardar.`,
         showCancelButton: true,
         confirmButtonText: 'Sí, continuar',
         cancelButtonText: 'Revisar reserva',
@@ -817,15 +1039,16 @@ async function processReservationPayment() {
         background: '#fffdf8'
     });
     if (!confirmation.isConfirmed) return;
+    if (!await refreshSelectedRoomAvailability()) return;
 
     if (metodoPago !== 'Recepción' && btn) {
         btn.disabled = true;
-        btn.innerText = 'ABRIENDO WOMPI...';
+        btn.innerText = esSimulado ? 'PROCESANDO PAGO...' : 'ABRIENDO WOMPI...';
     }
 
     try {
         let transaction = null;
-        if (metodoPago !== 'Recepción') {
+        if (metodoPago !== 'Recepción' && !esSimulado) {
             if (typeof WidgetCheckout === 'undefined') throw new Error('No se pudo cargar el widget de Wompi.');
             const reference = `AURORA-${Date.now()}-${selectedReservation.roomId}`;
             const widgetCheckout = new WidgetCheckout({
@@ -858,16 +1081,29 @@ async function processReservationPayment() {
         }
         fd.append('cant_adultos', guests.adults);
         fd.append('cant_ninos', guests.children);
-        fd.append('edades_ninos', JSON.stringify(childAges));
-        if (roomCart.length > 1) {
+        if (roomCart.length > 0) {
             fd.append('huespedes_por_habitacion', JSON.stringify(roomCart.map(r => ({
                 id: r.id,
                 adultos: roomGuests[r.id].adults,
-                ninos: roomGuests[r.id].children,
-                edades_ninos: roomGuests[r.id].ages,
+                ninos: roomGuests[r.id].children.length,
+                edades_ninos: roomGuests[r.id].children.map(Number),
+                personas: roomGuests[r.id].adults + roomGuests[r.id].children.length,
             }))));
         }
-        fd.append('metodo_pago', transaction ? 'Wompi' : metodoPago);
+        if (esSimulado) {
+            fd.append('metodo_pago', datosSimulados.tipo === 'tarjeta' ? 'Tarjeta' : 'Transferencia');
+            fd.append('pago_simulado', datosSimulados.tipo);
+            if (datosSimulados.tipo === 'tarjeta') {
+                fd.append('tarjeta_titular', datosSimulados.titular);
+                fd.append('tarjeta_numero', datosSimulados.numero);
+                fd.append('tarjeta_vencimiento', datosSimulados.vencimiento);
+                fd.append('tarjeta_cvc', datosSimulados.cvc);
+            } else {
+                fd.append('banco', datosSimulados.banco);
+            }
+        } else {
+            fd.append('metodo_pago', transaction ? 'Wompi' : metodoPago);
+        }
         fd.append('porcentaje_pago', selectedReservation.porcentajePago);
         fd.append('csrf_token', CSRF_TOKEN);
         if (RECAPTCHA_SITE_KEY) {
@@ -893,13 +1129,37 @@ async function processReservationPayment() {
         if (!res.ok || result.status !== 'exito') throw new Error(result.mensaje || 'No se pudo guardar la reserva.');
 
         closeBookingModal();
-        await Swal.fire({ icon: 'success', title: '¡Reserva Registrada!', text: result.mensaje || 'Guardado.', confirmButtonColor: '#17354f' });
+        const codReservaNueva = result.reserva?.cod_res;
+        const hayFactura = Boolean(codReservaNueva) && metodoPago !== 'Recepción';
+        let ventanaFactura = null;
+        const exito = await Swal.fire({
+            icon: 'success',
+            title: '¡Reserva Registrada!',
+            text: result.mensaje || 'Guardado.',
+            confirmButtonText: 'Aceptar',
+            confirmButtonColor: '#17354f',
+            showDenyButton: hayFactura,
+            denyButtonText: 'Ver factura',
+            denyButtonColor: '#0f766e',
+            preDeny: () => { ventanaFactura = window.open('', '_blank'); return true; }
+        });
+        if (exito.isDenied && ventanaFactura) {
+            await abrirFacturaDeReservaNueva(codReservaNueva, ventanaFactura);
+        }
         window.location.reload();
     } catch (err) {
         if (RECAPTCHA_SITE_KEY && window.grecaptcha?.reset) window.grecaptcha.reset();
+        let feedbackMessage = err?.message || 'No se pudo procesar la reserva.';
+        if (feedbackMessage === 'Una de las habitaciones seleccionadas ya está reservada para esas fechas.') {
+            await refreshSelectedRoomAvailability();
+            const unavailableRooms = roomCart.filter(room => unavailableSelectedRoomIds.has(room.id));
+            if (unavailableRooms.length > 0) {
+                feedbackMessage = `La habitación ${unavailableRooms.map(room => room.name).join(', ')} ya está reservada para esas fechas. Quítala y elige otra disponible.`;
+            }
+        }
         if (feedback) {
             feedback.className = 'mt-4 text-sm font-bold text-rose-400 block';
-            feedback.innerText = err?.message || 'No se pudo procesar la reserva.';
+            feedback.innerText = feedbackMessage;
             feedback.classList.remove('hidden');
         }
     } finally {
@@ -907,21 +1167,86 @@ async function processReservationPayment() {
     }
 }
 
+let confirmacionUsuarioResolver = null;
+let confirmacionUsuarioTrigger = null;
+let confirmacionUsuarioCloseTimeout = null;
+
+function mostrarConfirmacionUsuario({ titulo, mensaje, icono, textoConfirmacion }) {
+    const modal = $('modalConfirmacionUsuario');
+    const caja = $('cajaConfirmacionUsuario');
+    if (!modal || !caja) throw new Error('No se pudo abrir la confirmación.');
+    if (confirmacionUsuarioResolver) return Promise.resolve(false);
+    if (confirmacionUsuarioCloseTimeout !== null) {
+        window.clearTimeout(confirmacionUsuarioCloseTimeout);
+        confirmacionUsuarioCloseTimeout = null;
+    }
+
+    $('iconoConfirmacionUsuario').textContent = icono;
+    $('tituloConfirmacionUsuario').textContent = titulo;
+    $('mensajeConfirmacionUsuario').textContent = mensaje;
+    $('confirmarAccionUsuario').textContent = textoConfirmacion;
+    confirmacionUsuarioTrigger = document.activeElement;
+
+    const confirmacion = new Promise(resolve => {
+        confirmacionUsuarioResolver = resolve;
+    });
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+    window.requestAnimationFrame(() => {
+        caja.classList.remove('scale-95', 'opacity-0');
+        caja.classList.add('scale-100', 'opacity-100');
+        $('cancelarAccionUsuario').focus();
+    });
+    return confirmacion;
+}
+
+function cerrarConfirmacionUsuario(confirmado = false) {
+    const modal = $('modalConfirmacionUsuario');
+    const caja = $('cajaConfirmacionUsuario');
+    if (!modal || !caja || !confirmacionUsuarioResolver) return;
+
+    caja.classList.remove('scale-100', 'opacity-100');
+    caja.classList.add('scale-95', 'opacity-0');
+    modal.setAttribute('aria-hidden', 'true');
+    confirmacionUsuarioCloseTimeout = window.setTimeout(() => {
+        modal.classList.add('hidden');
+        confirmacionUsuarioCloseTimeout = null;
+    }, 200);
+
+    const resolver = confirmacionUsuarioResolver;
+    confirmacionUsuarioResolver = null;
+    if (resolver) resolver(confirmado);
+    if (confirmacionUsuarioTrigger instanceof HTMLElement) confirmacionUsuarioTrigger.focus();
+    confirmacionUsuarioTrigger = null;
+}
+
 function attachLogoutFlow() {
+    const modal = $('modalConfirmacionUsuario');
+    const cancelButton = $('cancelarAccionUsuario');
+    const confirmButton = $('confirmarAccionUsuario');
+    if (modal && cancelButton && confirmButton) {
+        cancelButton.addEventListener('click', () => cerrarConfirmacionUsuario(false));
+        confirmButton.addEventListener('click', () => cerrarConfirmacionUsuario(true));
+        modal.addEventListener('click', event => {
+            if (event.target === modal) cerrarConfirmacionUsuario(false);
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !modal.classList.contains('hidden')) {
+                cerrarConfirmacionUsuario(false);
+            }
+        });
+    }
+
     const logoutButton = $('logoutButton');
     if (!logoutButton) return;
     logoutButton.addEventListener('click', async () => {
-        const result = await Swal.fire({
-            title: 'Cerrar sesión',
-            text: '¿Deseas salir de tu cuenta?',
-            icon: 'question',
-            showCancelButton: true,
-            confirmButtonText: 'Sí, salir',
-            cancelButtonText: 'Cancelar',
-            confirmButtonColor: '#519b5b',
-            cancelButtonColor: '#b37922'
+        const confirmado = await mostrarConfirmacionUsuario({
+            titulo: '¿Cerrar sesión?',
+            mensaje: 'Estás a punto de salir del sistema. Asegúrate de haber guardado todos tus cambios.',
+            icono: 'logout',
+            textoConfirmacion: 'Sí, salir ahora'
         });
-        if (result.isConfirmed) window.location.href = 'controladores/logout.php?panel=user';
+        if (confirmado) window.location.href = 'controladores/logout.php?panel=user';
     });
 }
 
@@ -939,6 +1264,12 @@ function toggleSystemHelp(forceState = null) {
 document.addEventListener('click', event => {
     const roomAdd = event.target.closest('[data-room-add]');
     if (roomAdd) { toggleRoomInCart(roomAdd); return; }
+
+    const removeRoomButton = event.target.closest('[data-remove-selected-room]');
+    if (removeRoomButton) {
+        removeSelectedRoom(Number(removeRoomButton.dataset.removeSelectedRoom));
+        return;
+    }
 
     const cartCheckout = event.target.closest('#roomCartCheckout');
     if (cartCheckout) { openBookingModalForCart(cartCheckout); return; }
@@ -969,15 +1300,17 @@ document.addEventListener('click', event => {
         selectedReservation.payment = normalizePaymentMethod(paymentButton.dataset.payment);
         document.querySelectorAll('[data-payment]').forEach(node => node.classList.remove('is-active'));
         paymentButton.classList.add('is-active');
-        const cardFields = $('cardFields');
-        const transferFields = $('transferFields');
-        if (selectedReservation.payment === 'Transferencia') {
-            if (cardFields) cardFields.classList.add('hidden');
-            if (transferFields) transferFields.classList.remove('hidden');
-        } else {
-            if (cardFields) cardFields.classList.remove('hidden');
-            if (transferFields) transferFields.classList.add('hidden');
-        }
+        const metodoElegido = selectedReservation.payment;
+        const esSimTarjeta = metodoElegido === 'TarjetaSim';
+        const esSimTransferencia = metodoElegido === 'TransferenciaSim';
+        const esSim = esSimTarjeta || esSimTransferencia;
+        $('cardFields')?.classList.toggle('hidden', esSim || metodoElegido === 'Transferencia');
+        $('transferFields')?.classList.toggle('hidden', esSim || metodoElegido !== 'Transferencia');
+        $('simCardFields')?.classList.toggle('hidden', !esSimTarjeta);
+        $('simTransferFields')?.classList.toggle('hidden', !esSimTransferencia);
+        const tituloPago = $('paymentFormTitulo');
+        if (tituloPago) tituloPago.textContent = esSim ? 'Pasarela simulada · no se cobra dinero real' : 'Pago seguro procesado por Wompi';
+        void refreshSelectedRoomAvailability();
         return;
     }
 
@@ -991,11 +1324,48 @@ document.addEventListener('keydown', event => {
     if (event.key === 'Escape') toggleSystemHelp(false);
 });
 
+// Formato de los campos de la tarjeta simulada.
+document.addEventListener('input', event => {
+    const campo = event.target;
+    if (campo.id === 'simCardNumber') {
+        campo.value = campo.value.replace(/\D/g, '').slice(0, 19).replace(/(.{4})/g, '$1 ').trim();
+    } else if (campo.id === 'simCardExpiry') {
+        let valor = campo.value.replace(/\D/g, '').slice(0, 4);
+        if (valor.length >= 3) valor = valor.slice(0, 2) + '/' + valor.slice(2);
+        campo.value = valor;
+    } else if (campo.id === 'simCardCvc') {
+        campo.value = campo.value.replace(/\D/g, '').slice(0, 4);
+    }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
+    initializePortalNavigation();
     initializeCalendar();
     updateGuestSummary();
     attachLogoutFlow();
     inicializarCancelacionHistorial();
+    inicializarReembolsos();
+    inicializarFacturasHuesped();
+    const normalizeHistorySearch = value => String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+    document.querySelectorAll('[data-history-search]').forEach(input => {
+        const content = document.getElementById(input.dataset.historyTarget);
+        const rows = content ? Array.from(content.querySelectorAll('tbody tr')) : [];
+        const emptyMessage = document.getElementById(input.dataset.historyEmpty);
+        if (!rows.length) return;
+
+        const applyHistorySearch = () => {
+            const query = normalizeHistorySearch(input.value.trim());
+            let visibleRows = 0;
+            rows.forEach(row => {
+                const matches = normalizeHistorySearch(row.textContent).includes(query);
+                row.classList.toggle('hidden', !matches);
+                if (matches) visibleRows++;
+            });
+            if (emptyMessage) emptyMessage.classList.toggle('hidden', visibleRows > 0);
+        };
+        input.addEventListener('input', applyHistorySearch);
+        applyHistorySearch();
+    });
     document.querySelectorAll('[data-collapse-target]').forEach(button => {
         button.addEventListener('click', () => {
             const content = document.getElementById(button.dataset.collapseTarget);
@@ -1023,9 +1393,129 @@ document.addEventListener('DOMContentLoaded', () => {
     console.log('[Aurora] botones .experience-select-button:', document.querySelectorAll('.experience-select-button').length);
 });
 
+<<<<<<< HEAD
    // 1. Función independiente para los contadores de cuenta regresiva (si aún usas temporizadores cortos en otra parte)
 function inicializarContadoresCancelacion() {
     const botones = document.querySelectorAll('[data-segundos-cancelacion]');
+=======
+function inicializarFacturasHuesped() {
+    const etiquetas = { alojamiento: 'Pago de alojamiento', experiencia: 'Experiencia', room_service: 'Room service', adicional: 'Cobro adicional', reembolso: 'Reembolso' };
+    const esc = valor => String(valor ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    const cop = valor => (Number(valor) < 0 ? '−$' : '$') + Math.abs(Number(valor)).toLocaleString('es-CO', { maximumFractionDigits: 0 });
+
+    document.addEventListener('click', async evento => {
+        const boton = evento.target.closest('[data-ver-facturas]');
+        if (!boton || boton.disabled) return;
+        const codReserva = boton.dataset.verFacturas;
+        boton.disabled = true;
+        try {
+            const respuesta = await fetch(`controladores/mis_facturas.php?accion=listar&id_reserva=${encodeURIComponent(codReserva)}`, {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            });
+            const datos = await respuesta.json().catch(() => ({}));
+            if (!respuesta.ok || datos.status !== 'exito') throw new Error(datos.mensaje || 'No se pudieron cargar las facturas.');
+            if (datos.facturas.length === 0) {
+                await Swal.fire({ icon: 'info', title: 'Sin facturas', text: 'Esta reserva aún no tiene facturas.', confirmButtonColor: '#17354f' });
+                return;
+            }
+            await Swal.fire({
+                title: `Facturas de la reserva #${esc(codReserva)}`,
+                html: datos.facturas.map(f => `
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #e2e8f0;text-align:left">
+                        <div>
+                            <div style="font-weight:800">${esc(f.folio)} · ${esc(etiquetas[f.tipo] || f.tipo)}</div>
+                            <div style="font-size:12px;color:#64748b">${esc(String(f.fecha).slice(0, 10))} · ${esc(f.metodo || '')} · <b style="color:${f.total < 0 ? '#dc2626' : '#17354f'}">${cop(f.total)}</b></div>
+                        </div>
+                        <div style="white-space:nowrap">
+                            <button type="button" data-fac="${f.cod_fac}" data-modo="ver" style="border:1px solid #cbd5e1;border-radius:8px;padding:6px 12px;font-weight:700;font-size:12px;cursor:pointer">Ver</button>
+                            <button type="button" data-fac="${f.cod_fac}" data-modo="imprimir" style="background:#17354f;color:#fff;border:0;border-radius:8px;padding:6px 12px;font-weight:700;font-size:12px;cursor:pointer">Imprimir</button>
+                        </div>
+                    </div>`).join(''),
+                showConfirmButton: false,
+                showCloseButton: true,
+                didOpen: popup => {
+                    popup.querySelectorAll('[data-fac]').forEach(b => b.addEventListener('click', () => {
+                        const ventana = window.open('', '_blank');
+                        if (!ventana) { alert('Permite las ventanas emergentes para ver la factura.'); return; }
+                        mostrarFacturaHuesped(b.dataset.fac, b.dataset.modo === 'imprimir', ventana);
+                    }));
+                }
+            });
+        } catch (error) {
+            await Swal.fire({ icon: 'error', title: 'No se pudo completar', text: error.message, confirmButtonColor: '#17354f' });
+        } finally {
+            boton.disabled = false;
+        }
+    });
+}
+
+/** Tras pagar: abre la última factura de alojamiento de la reserva recién creada. */
+async function abrirFacturaDeReservaNueva(codReserva, ventana) {
+    try {
+        const respuesta = await fetch(`controladores/mis_facturas.php?accion=listar&id_reserva=${encodeURIComponent(codReserva)}`, {
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        });
+        const datos = await respuesta.json().catch(() => ({}));
+        const factura = (datos.facturas || []).filter(f => f.tipo === 'alojamiento').pop() || (datos.facturas || []).pop();
+        if (!factura) throw new Error('La factura aún no está disponible. Encuéntrala en "Ver facturas" de tu historial.');
+        await mostrarFacturaHuesped(factura.cod_fac, false, ventana);
+    } catch (error) {
+        ventana.close();
+        alert(error.message);
+    }
+}
+
+function inicializarReembolsos() {
+    document.addEventListener('click', async evento => {
+        const boton = evento.target.closest('[data-reembolso-reserva]');
+        if (!boton || boton.disabled) return;
+        const idReserva = boton.dataset.reembolsoReserva;
+        const cabeceras = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+        const formatoCop = valor => '$' + Number(valor).toLocaleString('es-CO', { maximumFractionDigits: 0 });
+
+        boton.disabled = true;
+        try {
+            const resp = await fetch(`controladores/reembolsos.php?accion=cotizar&id_reserva=${encodeURIComponent(idReserva)}`, { headers: cabeceras, credentials: 'same-origin' });
+            const cot = await resp.json();
+            if (!resp.ok || cot.status !== 'exito') throw new Error(cot.mensaje || 'No se pudo calcular el reembolso.');
+            if (!cot.elegible) {
+                await Swal.fire({ icon: 'info', title: 'Sin reembolso disponible', text: cot.mensaje, confirmButtonColor: '#17354f' });
+                return;
+            }
+            const { isConfirmed, value } = await Swal.fire({
+                icon: 'question',
+                title: 'Cancelar y pedir reembolso',
+                html: `<p style="margin-bottom:8px">Pagaste <b>${formatoCop(cot.pagado)}</b>. Según la política (${cot.politica}) te corresponde el <b>${cot.porcentaje}%</b>: <b>${formatoCop(cot.monto)}</b>.</p>
+                       <p style="font-size:13px;color:#64748b">La reserva se cancelará de inmediato y no se puede deshacer.</p>`,
+                input: 'textarea',
+                inputPlaceholder: 'Motivo (opcional)',
+                inputAttributes: { maxlength: 500 },
+                showCancelButton: true,
+                confirmButtonText: 'Cancelar reserva y solicitar',
+                cancelButtonText: 'Volver',
+                confirmButtonColor: '#b91c1c'
+            });
+            if (!isConfirmed) return;
+
+            const cuerpo = new URLSearchParams({ accion: 'solicitar', id_reserva: idReserva, motivo: value || '', csrf_token: CSRF_TOKEN });
+            const respuesta = await fetch('controladores/reembolsos.php', { method: 'POST', body: cuerpo, headers: cabeceras, credentials: 'same-origin' });
+            const datos = await respuesta.json();
+            if (!respuesta.ok || datos.status !== 'exito') throw new Error(datos.mensaje || 'No se pudo registrar la solicitud.');
+            await Swal.fire({ icon: 'success', title: 'Solicitud enviada', text: datos.mensaje, confirmButtonColor: '#17354f' });
+            window.location.reload();
+        } catch (error) {
+            await Swal.fire({ icon: 'error', title: 'No se pudo completar', text: error.message, confirmButtonColor: '#17354f' });
+        } finally {
+            boton.disabled = false;
+        }
+    });
+}
+
+function inicializarCancelacionHistorial() {
+    const botones = document.querySelectorAll('[data-cancelar-reserva], [data-cancelar-experiencia]');
+>>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
     if (botones.length === 0) return;
 
     const cargadoEn = Date.now();
@@ -1050,7 +1540,69 @@ function inicializarContadoresCancelacion() {
     };
 
     actualizarContadores();
+<<<<<<< HEAD
     setInterval(actualizarContadores, 1000);
+=======
+    window.setInterval(actualizarContadores, 1000);
+
+    document.addEventListener('click', async evento => {
+        const botonReserva = evento.target.closest('[data-cancelar-reserva]');
+        const botonExperiencia = evento.target.closest('[data-cancelar-experiencia]');
+        const boton = botonReserva || botonExperiencia;
+        if (!boton || boton.disabled) return;
+
+        const tipo = botonReserva ? 'reserva' : 'experiencia';
+        const confirmacion = await mostrarConfirmacionUsuario({
+            titulo: `¿Cancelar ${tipo}?`,
+            mensaje: `Esta acción cancelará la ${tipo}.`,
+            icono: 'event_busy',
+            textoConfirmacion: 'Sí, cancelar'
+        });
+        if (!confirmacion) return;
+
+        boton.disabled = true;
+        const cuerpo = new URLSearchParams({
+            accion: botonReserva ? 'cancelar_reserva' : 'cancelar_solicitud',
+            csrf_token: CSRF_TOKEN
+        });
+        if (botonReserva) {
+            cuerpo.set('id_reserva', boton.dataset.cancelarReserva);
+        } else {
+            cuerpo.set('id_agenda', boton.dataset.cancelarExperiencia);
+        }
+
+        try {
+            const endpoint = botonReserva
+                ? 'controladores/portal_huesped.php'
+                : 'controladores/gestionar_experiencias.php';
+            const respuesta = await fetch(endpoint, {
+                method: 'POST',
+                body: cuerpo,
+                headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin'
+            });
+            const datos = await respuesta.json();
+            if (!respuesta.ok || datos.status !== 'exito') {
+                throw new Error(datos.mensaje || `No se pudo cancelar la ${tipo}.`);
+            }
+            await Swal.fire({
+                icon: 'success',
+                title: 'Cancelada',
+                text: datos.mensaje,
+                confirmButtonColor: '#17354f'
+            });
+            window.location.reload();
+        } catch (error) {
+            boton.disabled = false;
+            await Swal.fire({
+                icon: 'error',
+                title: 'No se pudo cancelar',
+                text: error.message || `No se pudo cancelar la ${tipo}.`,
+                confirmButtonColor: '#17354f'
+            });
+        }
+    });
+>>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
 }
 
 // 2. EVENTO DE CLIC GLOBAL: Este funciona SIEMPRE para cualquier botón de cancelar reserva/experiencia
@@ -1132,6 +1684,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     let experienciaActual = null;
+    let fechaHorarioActual = '';
 
     function cargarExperienciaDesdeBoton(boton) {
         try {
@@ -1221,12 +1774,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const reservation = reservaSeleccionada();
         const input = $('cantidadPersonasActividad');
         const summary = $('resumenReservaExperiencia');
+        const seatSummary = $('resumenCupoExperiencia');
         if (input) {
             const maximum = reservation ? Math.max(1, Number(reservation.limite_personas) || 1) : 1;
             input.max = String(maximum);
             input.disabled = !reservation;
             input.value = String(Math.min(Math.max(1, Number(input.value) || 1), maximum));
         }
+        if (seatSummary) seatSummary.textContent = '';
         if (summary) {
             if (!reservation) {
                 summary.textContent = 'Selecciona la reserva de las personas que asistirán; la cantidad se limitará a esa reserva.';
@@ -1237,6 +1792,43 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
         if (input) generarOpcionesPorPersona(Number(input.value));
+    }
+
+    function personasYaAgendadasEnHorario(reserva, fecha, hora) {
+        return SCHEDULED_EXPERIENCES
+            .filter(experience =>
+                Number(experience.reservationId) === Number(reserva.id)
+                && experience.date === fecha
+                && String(experience.time || '').slice(0, 5) === hora
+                && experience.status.trim().toLocaleLowerCase('es-CO') !== 'cancelada'
+            )
+            .reduce((total, experience) => total + Math.max(0, Number(experience.attendees) || 0), 0);
+    }
+
+    function actualizarCupoExperiencia(fecha, hora, sinCuposDisponibles = false) {
+        const reservation = reservaSeleccionada();
+        const input = $('cantidadPersonasActividad');
+        const seatSummary = $('resumenCupoExperiencia');
+        if (!input || !reservation) return 0;
+        const alreadyBooked = fecha && hora
+            ? personasYaAgendadasEnHorario(reservation, fecha, hora)
+            : 0;
+        const available = sinCuposDisponibles
+            ? 0
+            : Math.max(0, Number(reservation.limite_personas) - alreadyBooked);
+        input.max = String(Math.max(1, available));
+        input.value = String(Math.min(Math.max(1, Number(input.value) || 1), available || 1));
+        input.disabled = available === 0;
+        if (seatSummary) {
+            seatSummary.textContent = available === 0
+                ? 'Ya se asignaron todas las personas de esta reserva a experiencias a esta hora. Elige otra fecha.'
+                : alreadyBooked > 0
+                    ? `Ya hay ${alreadyBooked} ${alreadyBooked === 1 ? 'persona asignada' : 'personas asignadas'} a esta hora; puedes escoger hasta ${available} más. Cada persona ocupa un cupo.`
+                    : `Puedes escoger hasta ${available} ${available === 1 ? 'persona' : 'personas'} para esta experiencia.`;
+        }
+        generarOpcionesPorPersona(Number(input.value));
+        actualizarResumenPrecio();
+        return available;
     }
 
     $('reservaExperienciaActividad')?.addEventListener('change', () => {
@@ -1377,26 +1969,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function horasDeRangosCompartidos(fecha, rangos, ahora) {
         const horas = new Set();
-        rangos.forEach(rango => {
-            const [horaInicio, minutoInicio] = rango.inicio.split(':').map(Number);
-            const [horaFin, minutoFin] = rango.fin.split(':').map(Number);
-            const inicio = horaInicio * 60 + minutoInicio;
-            const fin = horaFin * 60 + minutoFin;
-            const [horaBase, minutoBase] = rango.bases[0].inicio.split(':').map(Number);
-            const inicioBase = horaBase * 60 + minutoBase;
-            let primerMinuto = inicioBase;
-            while (primerMinuto < inicio) primerMinuto += 30;
-            for (let minuto = primerMinuto; minuto < fin; minuto += 30) {
-                if (fecha === ahora.fecha && minuto <= ahora.minutos) continue;
-                if (rango.bases.every(base => {
-                    const [baseHora, baseMinuto] = base.inicio.split(':').map(Number);
-                    return (minuto - (baseHora * 60 + baseMinuto)) % 30 === 0;
-                })) {
-                    horas.add(`${String(Math.floor(minuto / 60)).padStart(2, '0')}:${String(minuto % 60).padStart(2, '0')}`);
-                }
-            }
-        });
+        rangos.forEach(rango => horasDeRangoCompartido(fecha, rango, ahora).forEach(hora => horas.add(hora)));
         return [...horas].sort();
+    }
+
+    function horasDeRangoCompartido(fecha, rango, ahora) {
+        const [horaInicio, minutoInicio] = rango.inicio.split(':').map(Number);
+        const [horaFin, minutoFin] = rango.fin.split(':').map(Number);
+        const inicio = horaInicio * 60 + minutoInicio;
+        const fin = horaFin * 60 + minutoFin;
+        const [horaBase, minutoBase] = rango.bases[0].inicio.split(':').map(Number);
+        const inicioBase = horaBase * 60 + minutoBase;
+        let primerMinuto = inicioBase;
+        while (primerMinuto < inicio) primerMinuto += 30;
+        const horas = [];
+        for (let minuto = primerMinuto; minuto < fin; minuto += 30) {
+            if (fecha === ahora.fecha && minuto <= ahora.minutos) continue;
+            if (rango.bases.every(base => {
+                const [baseHora, baseMinuto] = base.inicio.split(':').map(Number);
+                return (minuto - (baseHora * 60 + baseMinuto)) % 30 === 0;
+            })) {
+                horas.push(`${String(Math.floor(minuto / 60)).padStart(2, '0')}:${String(minuto % 60).padStart(2, '0')}`);
+            }
+        }
+        return horas;
     }
 
     function fechasDentroEstancia(fechas, reservas) {
@@ -1585,14 +2181,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const selectFecha = $('fechaActividad');
+    const selectHora = $('horaActividad');
     if (selectFecha) selectFecha.addEventListener('change', () => pintarHoras(selectFecha.value));
+    if (selectHora) selectHora.addEventListener('change', () => {
+        actualizarCupoExperiencia(selectFecha?.value || '', selectHora.value);
+    });
 
     function pintarHoras(fecha) {
         const contenedor = $('listaHorasActividad');
-        const inputHora = $('horaActividad');
-        if (!contenedor) return;
-        if (inputHora) inputHora.value = '';
+        if (!contenedor || !selectHora) return;
+        const horaAnterior = fechaHorarioActual === fecha ? selectHora.value : '';
+        fechaHorarioActual = fecha;
+        selectHora.replaceChildren(new Option('Selecciona una hora', ''));
+        selectHora.disabled = true;
         if (!fecha || !experienciaActual) {
+            fechaHorarioActual = '';
+            selectHora.replaceChildren(new Option('Primero elige una experiencia y un día', ''));
             contenedor.textContent = 'Primero elige una experiencia y un día.';
             return;
         }
@@ -1600,17 +2204,66 @@ document.addEventListener('DOMContentLoaded', () => {
         const rangos = horarioCompartido(fecha);
         if (!rangos) {
             contenedor.textContent = 'No hay un horario común disponible para las opciones seleccionadas.';
+            actualizarCupoExperiencia('', '');
             return;
         }
         const ahoraBogota = fechaActualBogota();
         const horasDisponibles = horasDeRangosCompartidos(fecha, rangos, ahoraBogota);
         if (horasDisponibles.length === 0) {
             contenedor.textContent = 'El horario publicado para hoy ya pasó. Elige otra fecha disponible.';
+            actualizarCupoExperiencia('', '');
             return;
         }
-        const horaProgramada = horasDisponibles[0];
-        if (inputHora) inputHora.value = horaProgramada;
-        contenedor.textContent = `Horarios publicados: ${rangos.map(rango => `${rango.inicio}–${rango.fin}`).join(', ')}. La experiencia quedará programada a las ${horaProgramada}.`;
+        const reserva = reservaSeleccionada();
+        const franjasPorRango = new Map();
+        rangos.forEach(rango => {
+            const clave = `${rango.inicio}|${rango.fin}`;
+            if (!franjasPorRango.has(clave)) {
+                franjasPorRango.set(clave, { rango, horas: new Set() });
+            }
+            horasDeRangoCompartido(fecha, rango, ahoraBogota)
+                .forEach(hora => franjasPorRango.get(clave).horas.add(hora));
+        });
+        const franjasUnicas = [...franjasPorRango.values()].map(franja => ({
+            ...franja,
+            horas: [...franja.horas].sort()
+        }));
+        let hayHorasConCupo = false;
+        franjasUnicas.forEach(franja => {
+            const horaDisponible = franja.horas.find(hora =>
+                reserva && personasYaAgendadasEnHorario(reserva, fecha, hora) < Number(reserva.limite_personas)
+            );
+            const personasAgendadas = horaDisponible && reserva
+                ? personasYaAgendadasEnHorario(reserva, fecha, horaDisponible)
+                : 0;
+            const cuposDisponibles = horaDisponible && reserva
+                ? Math.max(0, Number(reserva.limite_personas) - personasAgendadas)
+                : 0;
+            const opcion = new Option(
+                cuposDisponibles > 0
+                    ? `${franja.rango.inicio} - ${franja.rango.fin} · ${cuposDisponibles} ${cuposDisponibles === 1 ? 'cupo' : 'cupos'}`
+                    : `${franja.rango.inicio} - ${franja.rango.fin} · Sin cupos`,
+                horaDisponible || ''
+            );
+            opcion.disabled = cuposDisponibles === 0;
+            selectHora.add(opcion);
+            if (cuposDisponibles > 0) hayHorasConCupo = true;
+        });
+        if (!hayHorasConCupo) {
+            contenedor.textContent = 'Ya se asignaron todas las personas de esta reserva a experiencias en los horarios publicados para este día.';
+            actualizarCupoExperiencia(fecha, '', true);
+            return;
+        }
+        selectHora.disabled = false;
+        if ([...selectHora.options].some(opcion => opcion.value === horaAnterior && !opcion.disabled)) {
+            selectHora.value = horaAnterior;
+        }
+        contenedor.textContent = `Horarios publicados: ${franjasUnicas.map(franja => `${franja.rango.inicio} - ${franja.rango.fin}`).join(', ')}. La experiencia se programará en la primera hora disponible de la franja seleccionada.`;
+        if (selectHora.value) {
+            actualizarCupoExperiencia(fecha, selectHora.value);
+        } else {
+            actualizarCupoExperiencia('', '');
+        }
     }
 
     form.addEventListener('submit', async event => {
@@ -1623,7 +2276,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const reservationId = $('reservaExperienciaActividad')?.value || '';
         const participantesRaw = $('participantesActividad')?.value || '';
         const fecha = $('fechaActividad')?.value || '';
-        const hora = $('horaActividad')?.value || '';
+        const selectHoraExperiencia = $('horaActividad');
+        const hora = selectHoraExperiencia?.value || '';
+        const franjaSeleccionada = selectHoraExperiencia?.selectedOptions[0]?.textContent.split(' · ')[0] || '';
 
         if (!experienciaActual) return mostrarError(feedback, 'Selecciona una experiencia disponible.');
         if (!reservaSeleccionada()) return mostrarError(feedback, 'Selecciona la reserva de las personas que asistirán.');
@@ -1656,8 +2311,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 && experiencia.status.trim().toLocaleLowerCase('es-CO') !== 'cancelada'
             );
             const textoConfirmacion = experienciasMismoDia.length > 0
-                ? `Ya tienes ${experienciasMismoDia.length === 1 ? 'una experiencia programada' : `${experienciasMismoDia.length} experiencias programadas`} para el ${fechaLegible(fecha)}${experienciasMismoDia.length === 1 ? '' : `: ${experienciasMismoDia.map(experiencia => experiencia.name).join(', ')}`}. ¿Seguro que quieres programar "${experienciaActual.nombre}" para este día?`
-                : `La reserva #${reservationId} cubre el ${fechaLegible(fecha)}. ¿Confirmas programar "${experienciaActual.nombre}" ese día a las ${hora}?`;
+                ? `Ya tienes ${experienciasMismoDia.length === 1 ? 'una experiencia programada' : `${experienciasMismoDia.length} experiencias programadas`} para el ${fechaLegible(fecha)}${experienciasMismoDia.length === 1 ? '' : `: ${experienciasMismoDia.map(experiencia => experiencia.name).join(', ')}`}. La nueva experiencia se programará en la franja ${franjaSeleccionada}, a la primera hora disponible. ¿Deseas continuar?`
+                : `La reserva #${reservationId} cubre el ${fechaLegible(fecha)}. ¿Confirmas programar "${experienciaActual.nombre}" en la franja ${franjaSeleccionada}? Se asignará la primera hora disponible dentro de esa franja.`;
             const confirmacion = await Swal.fire({
                 icon: 'question',
                 title: experienciasMismoDia.length > 0 ? 'Ya tienes experiencias para este día' : 'Confirma tu experiencia',
