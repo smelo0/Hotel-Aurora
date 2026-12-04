@@ -1343,7 +1343,6 @@ document.addEventListener('DOMContentLoaded', () => {
     initializeCalendar();
     updateGuestSummary();
     attachLogoutFlow();
-    inicializarCancelacionHistorial();
     inicializarReembolsos();
     inicializarFacturasHuesped();
     const normalizeHistorySearch = value => String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
@@ -1393,11 +1392,6 @@ document.addEventListener('DOMContentLoaded', () => {
     console.log('[Aurora] botones .experience-select-button:', document.querySelectorAll('.experience-select-button').length);
 });
 
-<<<<<<< HEAD
-   // 1. Función independiente para los contadores de cuenta regresiva (si aún usas temporizadores cortos en otra parte)
-function inicializarContadoresCancelacion() {
-    const botones = document.querySelectorAll('[data-segundos-cancelacion]');
-=======
 function inicializarFacturasHuesped() {
     const etiquetas = { alojamiento: 'Pago de alojamiento', experiencia: 'Experiencia', room_service: 'Room service', adicional: 'Cobro adicional', reembolso: 'Reembolso' };
     const esc = valor => String(valor ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -1513,9 +1507,8 @@ function inicializarReembolsos() {
     });
 }
 
-function inicializarCancelacionHistorial() {
-    const botones = document.querySelectorAll('[data-cancelar-reserva], [data-cancelar-experiencia]');
->>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
+function inicializarContadoresCancelacion() {
+    const botones = document.querySelectorAll('[data-segundos-cancelacion]');
     if (botones.length === 0) return;
 
     const cargadoEn = Date.now();
@@ -1540,69 +1533,7 @@ function inicializarCancelacionHistorial() {
     };
 
     actualizarContadores();
-<<<<<<< HEAD
-    setInterval(actualizarContadores, 1000);
-=======
     window.setInterval(actualizarContadores, 1000);
-
-    document.addEventListener('click', async evento => {
-        const botonReserva = evento.target.closest('[data-cancelar-reserva]');
-        const botonExperiencia = evento.target.closest('[data-cancelar-experiencia]');
-        const boton = botonReserva || botonExperiencia;
-        if (!boton || boton.disabled) return;
-
-        const tipo = botonReserva ? 'reserva' : 'experiencia';
-        const confirmacion = await mostrarConfirmacionUsuario({
-            titulo: `¿Cancelar ${tipo}?`,
-            mensaje: `Esta acción cancelará la ${tipo}.`,
-            icono: 'event_busy',
-            textoConfirmacion: 'Sí, cancelar'
-        });
-        if (!confirmacion) return;
-
-        boton.disabled = true;
-        const cuerpo = new URLSearchParams({
-            accion: botonReserva ? 'cancelar_reserva' : 'cancelar_solicitud',
-            csrf_token: CSRF_TOKEN
-        });
-        if (botonReserva) {
-            cuerpo.set('id_reserva', boton.dataset.cancelarReserva);
-        } else {
-            cuerpo.set('id_agenda', boton.dataset.cancelarExperiencia);
-        }
-
-        try {
-            const endpoint = botonReserva
-                ? 'controladores/portal_huesped.php'
-                : 'controladores/gestionar_experiencias.php';
-            const respuesta = await fetch(endpoint, {
-                method: 'POST',
-                body: cuerpo,
-                headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                credentials: 'same-origin'
-            });
-            const datos = await respuesta.json();
-            if (!respuesta.ok || datos.status !== 'exito') {
-                throw new Error(datos.mensaje || `No se pudo cancelar la ${tipo}.`);
-            }
-            await Swal.fire({
-                icon: 'success',
-                title: 'Cancelada',
-                text: datos.mensaje,
-                confirmButtonColor: '#17354f'
-            });
-            window.location.reload();
-        } catch (error) {
-            boton.disabled = false;
-            await Swal.fire({
-                icon: 'error',
-                title: 'No se pudo cancelar',
-                text: error.message || `No se pudo cancelar la ${tipo}.`,
-                confirmButtonColor: '#17354f'
-            });
-        }
-    });
->>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
 }
 
 // 2. EVENTO DE CLIC GLOBAL: Este funciona SIEMPRE para cualquier botón de cancelar reserva/experiencia

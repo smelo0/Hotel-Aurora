@@ -21,12 +21,21 @@ if ($codRes <= 0 || $monto <= 0) {
     responderJson(false, 'Indique un código de reserva y un monto válido a abonar.', null, 422);
 }
 
-// Consultar saldo actual
+// Consultar saldo real de alojamiento
 $stmtRes = $conexion->prepare(
-    "SELECT r.cod_res, r.est_res,
-            COALESCE((SELECT tot_fac FROM factura WHERE cod_res_fac = r.cod_res LIMIT 1), 0) AS total_factura,
-            COALESCE((SELECT SUM(monto) FROM pagos WHERE cod_res_pago = r.cod_res AND estado_pago = 'Aprobado'), 0) AS total_pagado
-     FROM reservas r WHERE r.cod_res = ? LIMIT 1"
+    "SELECT r.cod_res, r.est_res, r.fec_ent_res, r.fec_sal_res, u.nom_usu, u.corr_usu,
+            (
+                COALESCE((
+                    SELECT SUM(COALESCE(d.precio_noche_det, NULLIF(h.pre_hab, 0), h.precio_hab, 0))
+                    FROM detalle d
+                    INNER JOIN habitacion h ON h.cod_hab = d.cod_hab_det
+                    WHERE d.cod_res_det = r.cod_res
+                ), 0) * GREATEST(1, DATEDIFF(r.fec_sal_res, r.fec_ent_res)) * 1.19
+            ) AS total_alojamiento,
+            COALESCE((SELECT SUM(monto) FROM pagos WHERE cod_res_pago = r.cod_res AND estado_pago = 'Aprobado' AND concepto = 'alojamiento'), 0) AS total_pagado
+     FROM reservas r
+     INNER JOIN usuario u ON u.id_usu = r.id_usu_res
+     WHERE r.cod_res = ? LIMIT 1"
 );
 $stmtRes->bind_param('i', $codRes);
 $stmtRes->execute();
@@ -37,8 +46,8 @@ if (!$dataRes) {
     responderJson(false, 'Reserva no encontrada.', null, 404);
 }
 
-$total = (float)$dataRes['total_factura'];
-$pagado = (float)$dataRes['total_pagado'];
+$total = round((float)$dataRes['total_alojamiento'], 2);
+$pagado = round((float)$dataRes['total_pagado'], 2);
 $saldo = max(0.0, round($total - $pagado, 2));
 
 if ($monto > $saldo + 0.01) {
@@ -52,23 +61,40 @@ try {
     $ref = $referenciaManual !== '' ? $referenciaManual : ('MAN-' . time() . '-' . $codRes);
     $adminId = $auth['id_usu'];
 
-    // Insertar pago aprobado
+    // Insertar pago aprobado con concepto 'alojamiento'
     $stmtPago = $conexion->prepare(
-        "INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, fecha_pago, concepto, registrado_por)
-         VALUES (?, ?, ?, ?, 'Aprobado', NOW(), 'alojamiento', ?)"
+        "INSERT INTO pagos (cod_res_pago, monto, metodo_pago, referencia_pago, estado_pago, fecha_pago, concepto)
+         VALUES (?, ?, ?, ?, 'Aprobado', NOW(), 'alojamiento')"
     );
-    $stmtPago->bind_param('idssi', $codRes, $monto, $metodo, $ref, $adminId);
+    $stmtPago->bind_param('idss', $codRes, $monto, $metodo, $ref);
     $stmtPago->execute();
+    $idPagoNuevo = (int)$conexion->insert_id;
     $stmtPago->close();
 
     $nuevoPagado = $pagado + $monto;
     $nuevoSaldo = max(0.0, round($total - $nuevoPagado, 2));
 
-    // Si salda la reserva o estaba Pendiente, pasar a Confirmada / Factura Pagada
-    if ($nuevoSaldo <= 0) {
-        $conexion->query("UPDATE reservas SET est_res = 'Confirmada' WHERE cod_res = {$codRes} AND est_res = 'Pendiente'");
-        $conexion->query("UPDATE factura SET est_fac = 'Pagada', metodo_pago_fac = '{$metodo}' WHERE cod_res_fac = {$codRes}");
-    }
+    $conexion->query("UPDATE reservas SET est_res = 'Confirmada' WHERE cod_res = {$codRes} AND est_res = 'Pendiente'");
+
+    BillingRegistrar::registrarFactura(
+        $conexion,
+        'FAC-' . $idPagoNuevo,
+        'alojamiento',
+        $codRes,
+        (float)$monto,
+        $metodo,
+        [
+            'folio' => 'FAC-' . $idPagoNuevo,
+            'cod_reserva' => $codRes,
+            'huesped' => (string)$dataRes['nom_usu'],
+            'correo' => (string)$dataRes['corr_usu'],
+            'fecha_entrada' => (string)$dataRes['fec_ent_res'],
+            'fecha_salida' => (string)$dataRes['fec_sal_res'],
+            'metodo_pago' => $metodo,
+            'monto' => (float)$monto,
+            'saldo_pendiente' => (float)$nuevoSaldo,
+        ]
+    );
 
     $conexion->commit();
 

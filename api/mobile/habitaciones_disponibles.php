@@ -94,26 +94,30 @@ if ($todas) {
     $resultado = $stmt->get_result();
 }
 
+$hostBase = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https://' : 'http://')
+    . ($_SERVER['HTTP_HOST'] ?? '192.168.1.3')
+    . '/Hotel-Aurora/';
+
 $habitaciones = [];
 while ($row = $resultado->fetch_assoc()) {
     $tipo = (string) $row['tipo_hab'];
     $tipoLower = mb_strtolower($tipo, 'UTF-8');
-    
+
     $categoria = 'CONFORT';
-    $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=600&auto=format&fit=crop&q=80';
+    $imgDefault = 'https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&q=85&w=1200';
 
     if (str_contains($tipoLower, 'suite premium')) {
         $categoria = 'SUITE PREMIUM';
-        $imgDefault = 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=600&auto=format&fit=crop&q=80';
+        $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&q=85&w=1200';
     } elseif (str_contains($tipoLower, 'suite')) {
         $categoria = 'SUITE';
-        $imgDefault = 'https://images.unsplash.com/photo-1590490360182-c33d57733427?w=600&auto=format&fit=crop&q=80';
+        $imgDefault = 'https://images.unsplash.com/photo-1578683010236-d716f9a3f461?auto=format&fit=crop&q=85&w=1200';
     } elseif (str_contains($tipoLower, 'doble')) {
         $categoria = 'DOBLE';
-        $imgDefault = 'https://images.unsplash.com/photo-1566665797739-1674de7a421a?w=600&auto=format&fit=crop&q=80';
+        $imgDefault = 'https://images.unsplash.com/photo-1566665797739-1674de7a421a?auto=format&fit=crop&q=85&w=1200';
     } else {
         $categoria = 'SENCILLA';
-        $imgDefault = 'https://images.unsplash.com/photo-1595526114035-0d45ed16cfbf?w=600&auto=format&fit=crop&q=80';
+        $imgDefault = 'https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&q=85&w=1200';
     }
 
     $carHab = $row['car_hab'];
@@ -136,10 +140,10 @@ while ($row = $resultado->fetch_assoc()) {
         $precioVigente = $precioBase > 0 ? $precioBase : 90000;
     }
 
-    $imagen = $row['img_hab'];
-    if ($imagen && !str_starts_with($imagen, 'http')) {
-        $imagen = 'http://192.168.1.3/Hotel-Aurora/' . ltrim($imagen, '/');
-    } elseif (!$imagen) {
+    $imagen = trim((string) ($row['img_hab'] ?? ''));
+    if ($imagen !== '' && !str_starts_with($imagen, 'http')) {
+        $imagen = $hostBase . ltrim($imagen, '/');
+    } elseif ($imagen === '') {
         $imagen = $imgDefault;
     }
 

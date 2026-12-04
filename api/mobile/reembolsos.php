@@ -3,58 +3,71 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/cors_helper.php';
 require_once __DIR__ . '/../../configuracion/conexion.php';
-require_once __DIR__ . '/../../src/Cancelacion/PoliticaCancelacion.php';
+require_once __DIR__ . '/../../vendor/autoload.php';
+require_once __DIR__ . '/../../src/Reembolso/ReembolsoRepository.php';
+require_once __DIR__ . '/../../src/Reembolso/PoliticaReembolso.php';
+require_once __DIR__ . '/../../src/Database/AdminReservationHistoryMigrator.php';
+require_once __DIR__ . '/../../src/Admin/AdminReservationHistoryRepository.php';
 require_once __DIR__ . '/../../src/Logger.php';
 
+use App\Reembolso\ReembolsoRepository;
+use App\Admin\AdminReservationHistoryRepository;
 use App\Logger;
 
 $auth = autenticarToken($conexion);
 $idUsu = $auth['id_usu'];
 $codRol = $auth['cod_rol_usu'];
 
+$repo = new ReembolsoRepository($conexion);
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-    // Listar reembolsos
-    $where = [];
-    $params = [];
-    $types = '';
+    if ($codRol === 1) {
+        $reembolsos = $repo->listar();
+        $reembolsables = $repo->reservasReembolsables();
+        $resumen = $repo->resumen();
+        $codigos = array_merge(
+            array_column($reembolsos, 'cod_res_reemb'),
+            array_column($reembolsables, 'cod_res')
+        );
+        $referencias = $repo->referenciasPorReservas($codigos);
 
-    if ($codRol === 6) {
-        $where[] = "rb.id_usu_reemb = ?";
-        $params[] = $idUsu;
-        $types .= 'i';
+        responderJson(true, 'Listado de reembolsos obtenido.', [
+            'reembolsos' => $reembolsos,
+            'reservas_reembolsables' => $reembolsables,
+            'referencias_por_reserva' => $referencias,
+            'resumen' => $resumen,
+        ]);
     }
 
-    $whereSql = count($where) > 0 ? ('WHERE ' . implode(' AND ', $where)) : '';
-    $sql = "SELECT rb.id_reembolso, rb.cod_res_reemb, rb.id_usu_reemb, rb.monto_pagado, 
-                   rb.porcentaje, rb.monto_reembolso, rb.motivo, rb.estado, rb.estado_previo_res,
-                   rb.nota_admin, rb.referencia_devolucion, rb.creado_en, rb.resuelto_en,
-                   u.nom_usu AS cliente, u.corr_usu AS correo
-            FROM reembolsos rb
-            LEFT JOIN usuario u ON u.id_usu = rb.id_usu_reemb
-            {$whereSql}
-            ORDER BY rb.id_reembolso DESC";
-
-    $stmt = $conexion->prepare($sql);
-    if ($types !== '') {
-        $stmt->bind_param($types, ...$params);
-    }
+    // Cliente (Rol 6): solo sus reembolsos
+    $stmt = $conexion->prepare(
+        "SELECT rb.*, u.nom_usu, u.corr_usu
+         FROM reembolsos rb
+         LEFT JOIN usuario u ON u.id_usu = rb.id_usu_reemb
+         WHERE rb.id_usu_reemb = ?
+         ORDER BY rb.id_reembolso DESC"
+    );
+    $stmt->bind_param('i', $idUsu);
     $stmt->execute();
     $filas = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
-    responderJson(true, 'Listado de reembolsos obtenido.', $filas);
+    responderJson(true, 'Tus reembolsos obtenidos.', ['reembolsos' => $filas]);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $body = leerJsonBody();
-    $accion = trim((string)($body['accion'] ?? 'solicitar'));
+    $accion = trim((string) ($body['accion'] ?? 'solicitar'));
 
+    // ================= CLIENTE: CANCELAR Y SOLICITAR REEMBOLSO =================
     if ($accion === 'solicitar') {
-        $codRes = (int)($body['cod_res'] ?? 0);
-        $motivo = trim((string)($body['motivo'] ?? 'Cancelación solicitada por huésped'));
+        $codRes = (int) ($body['cod_res'] ?? 0);
+        $motivo = trim((string) ($body['motivo'] ?? 'Cancelación solicitada por huésped'));
+        if ($codRes <= 0) {
+            responderJson(false, 'Código de reserva inválido.', null, 422);
+        }
 
-        // Validar propiedad de la reserva si es cliente
-        $stmtChk = $conexion->prepare("SELECT cod_res, id_usu_res, est_res, fec_ent_res FROM reservas WHERE cod_res = ? LIMIT 1");
+        $stmtChk = $conexion->prepare("SELECT cod_res, id_usu_res, est_res FROM reservas WHERE cod_res = ? LIMIT 1");
         $stmtChk->bind_param('i', $codRes);
         $stmtChk->execute();
         $reserva = $stmtChk->get_result()->fetch_assoc();
@@ -63,93 +76,148 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$reserva) {
             responderJson(false, 'Reserva no encontrada.', null, 404);
         }
-
-        if ($codRol === 6 && (int)$reserva['id_usu_res'] !== $idUsu) {
+        if ($codRol === 6 && (int) $reserva['id_usu_res'] !== $idUsu) {
             responderJson(false, 'No tienes autorización sobre esta reserva.', null, 403);
         }
 
-        // Obtener monto pagado
-        $stmtP = $conexion->prepare("SELECT COALESCE(SUM(monto), 0) AS pagado FROM pagos WHERE cod_res_pago = ? AND estado_pago = 'Aprobado'");
+        $estadoLower = mb_strtolower(trim((string) $reserva['est_res']));
+        if (in_array($estadoLower, ['finalizada', 'completada', 'cancelada', 'cancelado', 'no-show', 'en casa'], true)) {
+            responderJson(
+                false,
+                'Esta reserva está en estado "' . $reserva['est_res'] . '" y no puede cancelarse.',
+                null,
+                409
+            );
+        }
+
+        // Verificar si tiene pagos aprobados de alojamiento
+        $stmtP = $conexion->prepare("SELECT COALESCE(SUM(monto), 0) AS pagado FROM pagos WHERE cod_res_pago = ? AND estado_pago = 'Aprobado' AND concepto = 'alojamiento'");
         $stmtP->bind_param('i', $codRes);
         $stmtP->execute();
-        $pagado = (float)$stmtP->get_result()->fetch_assoc()['pagado'];
+        $pagado = (float) ($stmtP->get_result()->fetch_assoc()['pagado'] ?? 0);
         $stmtP->close();
 
-        // Política de cancelación: > 48h = 80%, < 48h = 50%
-        $fecEnt = new DateTimeImmutable((string)$reserva['fec_ent_res']);
-        $ahora = new DateTimeImmutable('now', new DateTimeZone('America/Bogota'));
-        $horasRestantes = ($fecEnt->getTimestamp() - $ahora->getTimestamp()) / 3600;
+        if ($pagado > 0) {
+            try {
+                $idReemb = $repo->solicitar($codRes, (int) $reserva['id_usu_res'], $motivo);
+                AdminReservationHistoryRepository::registrarEventoOpcional(
+                    $conexion,
+                    $codRes,
+                    'reembolso',
+                    "Reserva cancelada y reembolso #{$idReemb} solicitado desde app móvil.",
+                    $idUsu,
+                    $idReemb
+                );
+                responderJson(true, 'Cancelación procesada y solicitud de reembolso registrada.', [
+                    'id_reembolso' => $idReemb,
+                    'cod_res' => $codRes,
+                    'con_reembolso' => true,
+                ]);
+            } catch (\RuntimeException $re) {
+                responderJson(false, $re->getMessage(), null, 422);
+            }
+        } else {
+            // Sin pagos aprobados: cancelar directamente sin crear reembolso $0
+            $conexion->begin_transaction();
+            try {
+                $stmtUp = $conexion->prepare("UPDATE reservas SET est_res = 'Cancelada' WHERE cod_res = ?");
+                $stmtUp->bind_param('i', $codRes);
+                $stmtUp->execute();
+                $stmtUp->close();
 
-        $porcentaje = ($horasRestantes >= 48) ? 80 : 50;
-        $montoReembolso = round($pagado * ($porcentaje / 100), 2);
-
-        $conexion->begin_transaction();
-        try {
-            $estadoPrevio = (string)$reserva['est_res'];
-
-            // Insertar solicitud de reembolso
-            $stmtIns = $conexion->prepare(
-                "INSERT INTO reembolsos (cod_res_reemb, id_usu_reemb, monto_pagado, porcentaje, monto_reembolso, motivo, estado, estado_previo_res, creado_en)
-                 VALUES (?, ?, ?, ?, ?, ?, 'Solicitado', ?, NOW())"
-            );
-            $idTitular = (int)$reserva['id_usu_res'];
-            $stmtIns->bind_param('iididss', $codRes, $idTitular, $pagado, $porcentaje, $montoReembolso, $motivo, $estadoPrevio);
-            $stmtIns->execute();
-            $idReemb = $conexion->insert_id;
-            $stmtIns->close();
-
-            // Marcar reserva Cancelada
-            $conexion->query("UPDATE reservas SET est_res = 'Cancelada' WHERE cod_res = {$codRes}");
-            // Liberar habitaciones
-            $conexion->query("UPDATE habitacion SET est_hab = 'Disponible' WHERE cod_hab IN (SELECT cod_hab_det FROM detalle WHERE cod_res_det = {$codRes})");
-
-            $conexion->commit();
-
-            responderJson(true, 'Cancelación procesada y reembolso solicitado.', [
-                'id_reembolso' => $idReemb,
-                'cod_res' => $codRes,
-                'monto_pagado' => $pagado,
-                'porcentaje_aplicado' => $porcentaje,
-                'monto_reembolso' => $montoReembolso
-            ]);
-        } catch (\Throwable $ex) {
-            $conexion->rollback();
-            responderJson(false, 'Error al solicitar reembolso: ' . $ex->getMessage(), null, 500);
+                $conexion->query("UPDATE habitacion SET est_hab = 'Disponible' WHERE cod_hab IN (SELECT cod_hab_det FROM detalle WHERE cod_res_det = {$codRes})");
+                AdminReservationHistoryRepository::registrarEventoOpcional(
+                    $conexion,
+                    $codRes,
+                    'reserva',
+                    'Reserva pendiente cancelada desde app móvil.',
+                    $idUsu
+                );
+                $conexion->commit();
+                responderJson(true, 'Reserva cancelada correctamente.', [
+                    'cod_res' => $codRes,
+                    'con_reembolso' => false,
+                ]);
+            } catch (\Throwable $ex) {
+                $conexion->rollback();
+                responderJson(false, 'Error al cancelar la reserva: ' . $ex->getMessage(), null, 500);
+            }
         }
     }
 
-    if ($accion === 'resolver') {
-        // Solo Admin
+    // ================= ADMIN: CREAR REEMBOLSO DIRECTAMENTE =================
+    if ($accion === 'crear_admin') {
         if ($codRol !== 1) {
-            responderJson(false, 'Solo administradores pueden resolver solicitudes de reembolso.', null, 403);
+            responderJson(false, 'Solo administradores pueden registrar reembolsos directos.', null, 403);
+        }
+        $codRes = (int) ($body['cod_res'] ?? 0);
+        $porcentaje = (int) ($body['porcentaje'] ?? 100);
+        $motivo = trim((string) ($body['motivo'] ?? 'Reembolso emitido desde administración móvil'));
+        $referencia = trim((string) ($body['referencia'] ?? ''));
+
+        if ($codRes <= 0) {
+            responderJson(false, 'Selecciona una reserva válida.', null, 422);
+        }
+        try {
+            $mensaje = $repo->crearComoAdmin($codRes, $idUsu, $porcentaje, $motivo, $referencia);
+            AdminReservationHistoryRepository::registrarEventoOpcional(
+                $conexion,
+                $codRes,
+                'reembolso',
+                "Reembolso registrado por Administrador ({$porcentaje}%): {$mensaje}",
+                $idUsu
+            );
+            Logger::registrarLog('INFO', 'Reembolso creado por Admin móvil', [
+                'admin_id' => $idUsu,
+                'cod_res' => $codRes,
+                'porcentaje' => $porcentaje
+            ]);
+            responderJson(true, $mensaje, ['cod_res' => $codRes]);
+        } catch (\RuntimeException $re) {
+            responderJson(false, $re->getMessage(), null, 422);
+        }
+    }
+
+    // ================= ADMIN: APROBAR / RECHAZAR / PAGAR REEMBOLSO =================
+    if (in_array($accion, ['aprobar', 'rechazar', 'pagar', 'resolver'], true)) {
+        if ($codRol !== 1) {
+            responderJson(false, 'Solo administradores pueden gestionar reembolsos.', null, 403);
+        }
+        $idReemb = (int) ($body['id_reembolso'] ?? 0);
+        if ($idReemb <= 0) {
+            responderJson(false, 'ID de reembolso inválido.', null, 422);
         }
 
-        $idReemb = (int)($body['id_reembolso'] ?? 0);
-        $decision = trim((string)($body['decision'] ?? '')); // 'Aprobado' o 'Rechazado'
-        $notaAdmin = trim((string)($body['nota_admin'] ?? ''));
-        $referenciaDevolucion = trim((string)($body['referencia_devolucion'] ?? ''));
-
-        if (!in_array($decision, ['Aprobado', 'Rechazado'], true)) {
-            responderJson(false, 'Decisión inválida (Aprobado / Rechazado).', null, 422);
+        $accionRepo = $accion;
+        if ($accion === 'resolver') {
+            $decision = trim((string) ($body['decision'] ?? ''));
+            $accionRepo = ($decision === 'Aprobado') ? 'aprobar' : (($decision === 'Rechazado') ? 'rechazar' : '');
+        }
+        if (!in_array($accionRepo, ['aprobar', 'rechazar', 'pagar'], true)) {
+            responderJson(false, 'Acción inválida.', null, 422);
         }
 
-        $stmtUp = $conexion->prepare(
-            "UPDATE reembolsos 
-             SET estado = ?, nota_admin = ?, referencia_devolucion = ?, id_admin_reemb = ?, resuelto_en = NOW()
-             WHERE id_reembolso = ? AND estado = 'Solicitado'"
-        );
-        $stmtUp->bind_param('sssii', $decision, $notaAdmin, $referenciaDevolucion, $idUsu, $idReemb);
-        $stmtUp->execute();
-        $afectadas = $stmtUp->affected_rows;
-        $stmtUp->close();
-
-        if ($afectadas === 0) {
-            responderJson(false, 'El reembolso no existe o ya ha sido resuelto previamente.', null, 400);
+        $nota = trim((string) ($body['nota_admin'] ?? $body['nota'] ?? ''));
+        if ($accionRepo === 'rechazar' && $nota === '') {
+            $nota = 'Solicitud rechazada por Administración.';
         }
+        $referencia = trim((string) ($body['referencia_devolucion'] ?? $body['referencia'] ?? ''));
 
-        responderJson(true, "Reembolso {$decision} correctamente.", [
-            'id_reembolso' => $idReemb,
-            'estado' => $decision
-        ]);
+        try {
+            $mensaje = $repo->resolver($idReemb, $accionRepo, $idUsu, $nota, $referencia);
+            Logger::registrarLog('INFO', 'Reembolso actualizado por Admin móvil', [
+                'admin_id' => $idUsu,
+                'id_reembolso' => $idReemb,
+                'accion' => $accionRepo
+            ]);
+            responderJson(true, $mensaje, [
+                'id_reembolso' => $idReemb,
+                'accion' => $accionRepo
+            ]);
+        } catch (\RuntimeException $re) {
+            responderJson(false, $re->getMessage(), null, 422);
+        }
     }
 }
+
+responderJson(false, 'Acción o método no soportado.', null, 400);

@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '../../api/client';
 import type { Reserva } from '../../api/types';
 import { formatCOP, formatDateSpanish } from '../../utils/formatters';
+import { ConfirmModal } from '../../components/ConfirmModal';
 import { Receipt, Share2, Printer, AlertCircle } from 'lucide-react';
 
 export const FacturasPage: React.FC = () => {
@@ -10,6 +11,10 @@ export const FacturasPage: React.FC = () => {
     queryKey: ['mis_facturas'],
     queryFn: () => apiFetch<Reserva[]>('/reservas_listar.php'),
   });
+  const [confirmAction, setConfirmAction] = useState<{
+    tipo: 'imprimir' | 'compartir';
+    res: Reserva;
+  } | null>(null);
 
   const handleShare = (folio: string, total: number) => {
     if (navigator.share) {
@@ -82,15 +87,17 @@ export const FacturasPage: React.FC = () => {
 
             <div className="flex gap-2">
               <button
-                onClick={() => window.print()}
-                className="flex-1 h-9 rounded-xl border border-slate-200 text-xs font-semibold text-[#001D33] flex items-center justify-center gap-1.5 hover:bg-slate-50"
+                type="button"
+                onClick={() => setConfirmAction({ tipo: 'imprimir', res })}
+                className="flex-1 h-9 rounded-xl border border-slate-200 text-xs font-semibold text-[#001D33] flex items-center justify-center gap-1.5 hover:bg-slate-50 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Imprimir / PDF</span>
               </button>
               <button
-                onClick={() => handleShare(res.folio, res.total)}
-                className="h-9 px-3 rounded-xl bg-[#EDF4FF] text-[#2C5E5E] text-xs font-semibold flex items-center justify-center gap-1.5"
+                type="button"
+                onClick={() => setConfirmAction({ tipo: 'compartir', res })}
+                className="h-9 px-3 rounded-xl bg-[#EDF4FF] text-[#2C5E5E] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>Compartir</span>
@@ -98,6 +105,29 @@ export const FacturasPage: React.FC = () => {
             </div>
           </div>
         ))}
+
+      <ConfirmModal
+        isOpen={!!confirmAction}
+        title={confirmAction?.tipo === 'imprimir' ? '¿Imprimir o guardar PDF?' : '¿Compartir factura?'}
+        message={
+          confirmAction?.tipo === 'imprimir'
+            ? `Se abrirá la vista de impresión/PDF para la factura Folio ${confirmAction.res.folio} (${formatCOP(confirmAction.res.total)}).`
+            : `¿Deseas compartir el comprobante Folio ${confirmAction?.res.folio} (${formatCOP(confirmAction?.res.total || 0)})?`
+        }
+        confirmText={confirmAction?.tipo === 'imprimir' ? 'Continuar' : 'Compartir'}
+        cancelText="Cancelar"
+        onConfirm={() => {
+          if (!confirmAction) return;
+          const { tipo, res } = confirmAction;
+          setConfirmAction(null);
+          if (tipo === 'imprimir') {
+            window.print();
+          } else {
+            handleShare(res.folio, res.total);
+          }
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 };

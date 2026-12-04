@@ -147,7 +147,7 @@ export const CobrosAdminPage: React.FC = () => {
 
       {/* Modal para Registrar Cobro */}
       {modalAbierto && reservaSeleccionada && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 pb-20 bg-black/60 backdrop-blur-xs">
           <div className="w-full max-w-[360px] bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 flex flex-col gap-4">
             <div className="flex justify-between items-center">
               <h3 className="font-headline text-lg font-bold text-[#001D33]">

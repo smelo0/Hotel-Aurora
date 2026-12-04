@@ -1439,7 +1439,7 @@ $puedeCancelarExp24h = ($faltanSegundosExp >= $limite24Horas);
 
     <script src="assets/js/animaciones_usu.js?v=2"></script>
     <script src="assets/js/factura_visor.js?v=1"></script>
-    <script src="assets/js/interfaz_usu.js?v=38"></script>
+    <script src="assets/js/interfaz_usu.js?v=39"></script>
     <?php require_once 'includes/banner_cookies.php'; ?>
     <?php
     $privacyPolicyCookiesUrl = 'interfaz/legal/politica_cookies.php';

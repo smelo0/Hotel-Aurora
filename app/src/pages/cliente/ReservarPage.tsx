@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch } from '../../api/client';
 import type { DisponibilidadResponse, Habitacion } from '../../api/types';
-import { formatCOP } from '../../utils/formatters';
+import { formatCOP, getLocalDateISO, addDaysToISO } from '../../utils/formatters';
 import { ConfirmModal } from '../../components/ConfirmModal';
 import { 
   Calendar, 
@@ -20,24 +20,30 @@ import {
 
 export const ReservarPage: React.FC = () => {
   const navigate = useNavigate();
-  const [fecEnt, setFecEnt] = useState(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
-  });
-  const [fecSal, setFecSal] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 2);
-    return d.toISOString().split('T')[0];
-  });
+  const hoyLocalStr = getLocalDateISO(0);
+  const [fecEnt, setFecEnt] = useState(() => getLocalDateISO(0));
+  const [fecSal, setFecSal] = useState(() => getLocalDateISO(2));
   const [adultos, setAdultos] = useState(2);
   const [ninos, setNinos] = useState(0);
+  const [edadesNinos, setEdadesNinos] = useState<number[]>([]);
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todos');
   const [habParaConfirmar, setHabParaConfirmar] = useState<Habitacion | null>(null);
+
+  const sincronizarEdadesNinos = (cantidad: number) => {
+    setEdadesNinos((prev) => {
+      if (cantidad <= 0) return [];
+      const next = prev.slice(0, cantidad);
+      while (next.length < cantidad) next.push(5);
+      return next;
+    });
+  };
 
   // Manejadores con límite máximo de 5 personas (Suite/Suite Premium)
   const handleCambioAdultos = (nuevoAdultos: number) => {
     if (nuevoAdultos + ninos > 5) {
-      setNinos(Math.max(0, 5 - nuevoAdultos));
+      const ajustadoNinos = Math.max(0, 5 - nuevoAdultos);
+      setNinos(ajustadoNinos);
+      sincronizarEdadesNinos(ajustadoNinos);
     }
     setAdultos(nuevoAdultos);
   };
@@ -47,6 +53,7 @@ export const ReservarPage: React.FC = () => {
       setAdultos(Math.max(1, 5 - nuevoNinos));
     }
     setNinos(nuevoNinos);
+    sincronizarEdadesNinos(nuevoNinos);
   };
 
   const totalHuespedes = adultos + ninos;
@@ -81,6 +88,7 @@ export const ReservarPage: React.FC = () => {
         fec_sal: fecSal,
         adultos,
         ninos,
+        edades_ninos: edadesNinos,
         noches: data?.noches || 1,
       },
     });
@@ -129,8 +137,15 @@ export const ReservarPage: React.FC = () => {
               </span>
               <input
                 type="date"
+                min={hoyLocalStr}
                 value={fecEnt}
-                onChange={(e) => setFecEnt(e.target.value)}
+                onChange={(e) => {
+                  const nueva = e.target.value;
+                  setFecEnt(nueva);
+                  if (nueva && fecSal <= nueva) {
+                    setFecSal(addDaysToISO(nueva, 1));
+                  }
+                }}
                 className="bg-transparent text-xs font-semibold text-[#001D33] outline-none mt-1 w-full"
               />
             </div>
@@ -140,6 +155,7 @@ export const ReservarPage: React.FC = () => {
               </span>
               <input
                 type="date"
+                min={addDaysToISO(fecEnt, 1)}
                 value={fecSal}
                 onChange={(e) => setFecSal(e.target.value)}
                 className="bg-transparent text-xs font-semibold text-[#001D33] outline-none mt-1 w-full"
@@ -186,7 +202,7 @@ export const ReservarPage: React.FC = () => {
             {/* Niños */}
             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex flex-col">
               <span className="text-[9px] text-[#707978] font-bold uppercase tracking-wider flex items-center gap-1">
-                <Baby className="w-3 h-3 text-[#2C5E5E]" /> Niños (0-12)
+                <Baby className="w-3 h-3 text-[#2C5E5E]" /> Niños (0-17)
               </span>
               <select
                 value={ninos}
@@ -202,9 +218,34 @@ export const ReservarPage: React.FC = () => {
             </div>
           </div>
 
-          <p className="text-[10px] text-[#707978] italic">
-            * Capacidad máxima del hotel: 5 huéspedes por habitación (Suite y Suite Premium). Sencillas admiten hasta 3.
-          </p>
+          {ninos > 0 && (
+            <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 flex flex-col gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#0F4646]">
+                Edad de cada niño (0–17 años)
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {edadesNinos.map((edad, idx) => (
+                  <div key={idx} className="flex items-center justify-between bg-[#EDF4FF] rounded-lg px-2.5 py-1.5">
+                    <span className="text-[11px] font-semibold text-[#404848]">Niño {idx + 1}</span>
+                    <select
+                      value={edad}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setEdadesNinos((prev) => prev.map((x, i) => (i === idx ? val : x)));
+                      }}
+                      className="bg-transparent text-xs font-bold text-[#0F4646] outline-none cursor-pointer"
+                    >
+                      {Array.from({ length: 18 }, (_, a) => (
+                        <option key={a} value={a}>
+                          {a === 0 ? '0 años (<1)' : `${a} ${a === 1 ? 'año' : 'años'}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <button
@@ -314,12 +355,6 @@ export const ReservarPage: React.FC = () => {
                   <div className="absolute top-3 left-3 bg-white/95 backdrop-blur-md px-3 py-1 rounded-full text-[#0F4646] text-xs font-bold uppercase tracking-wider shadow-sm">
                     Hab. {hab.num_hab}
                   </div>
-
-                  {/* Badge de Capacidad */}
-                  <div className="absolute top-3 right-3 bg-[#001D33]/80 backdrop-blur-md px-2.5 py-1 rounded-full text-white text-[10px] font-semibold flex items-center gap-1 shadow-sm">
-                    <Users className="w-3 h-3 text-[#ACEEEE]" />
-                    <span>Máx. {capMax} pers.</span>
-                  </div>
                 </div>
 
                 {/* Contenido */}
@@ -395,8 +430,10 @@ export const ReservarPage: React.FC = () => {
         detail={
           <div className="flex flex-col gap-1 text-[11px]">
             <p><strong>Fechas:</strong> {fecEnt} al {fecSal} ({data?.noches || 1} noches)</p>
-            <p><strong>Huéspedes:</strong> {adultos} {adultos === 1 ? 'adulto' : 'adultos'}{ninos > 0 ? `, ${ninos} niños` : ''} (Total: {totalHuespedes})</p>
-            <p><strong>Capacidad de la habitación:</strong> Máx. {habParaConfirmar?.capacidad_maxima || 5} personas</p>
+            <p>
+              <strong>Huéspedes:</strong> {adultos} {adultos === 1 ? 'adulto' : 'adultos'}
+              {ninos > 0 ? `, ${ninos} ${ninos === 1 ? 'niño' : 'niños'} (edades: ${edadesNinos.map((e) => `${e}a`).join(', ')})` : ''} (Total: {totalHuespedes})
+            </p>
             <p><strong>Total estimado:</strong> {formatCOP(habParaConfirmar?.total_estancia || 0)}</p>
           </div>
         }

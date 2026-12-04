@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ConfirmModal } from './ConfirmModal';
+import { InactivityLockModal } from './InactivityLockModal';
 import { LayoutDashboard, CalendarRange, Wallet, RefreshCcw, MoreHorizontal, LogOut } from 'lucide-react';
 import { ThemeToggle } from './ThemeToggle';
+import logoImg from '../assets/logo.jpeg';
 
 export const AdminLayout: React.FC = () => {
   const { logout } = useAuth();
@@ -21,9 +23,11 @@ export const AdminLayout: React.FC = () => {
       {/* Header Admin */}
       <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md px-4 py-3 border-b border-slate-100 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-full bg-[#0F4646] flex items-center justify-center text-white font-bold text-xs">
-            AD
-          </div>
+          <img
+            src={logoImg}
+            alt="Hotel Aurora"
+            className="w-9 h-9 rounded-full object-cover border border-[#0F4646]/20 shadow-2xs"
+          />
           <div className="flex flex-col">
             <span className="font-headline font-bold text-sm text-[#0F4646] leading-tight">
               Hotel Aurora
@@ -125,6 +129,9 @@ export const AdminLayout: React.FC = () => {
         onConfirm={handleLogout}
         onCancel={() => setMostrarModalLogout(false)}
       />
+
+      {/* Bloqueo por inactividad / reapertura con contraseña */}
+      <InactivityLockModal />
     </div>
   );
 };

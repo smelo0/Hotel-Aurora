@@ -10,6 +10,7 @@ import { FacturasPage } from './pages/cliente/FacturasPage';
 import { PerfilPage } from './pages/cliente/PerfilPage';
 import { AdminLayout } from './components/AdminLayout';
 import { DashboardPage } from './pages/admin/DashboardPage';
+import { ReservasAdminPage } from './pages/admin/ReservasAdminPage';
 import { CobrosAdminPage } from './pages/admin/CobrosAdminPage';
 import { ReembolsosAdminPage } from './pages/admin/ReembolsosAdminPage';
 import { MasAdminPage } from './pages/admin/MasAdminPage';
@@ -53,7 +54,7 @@ export const App: React.FC = () => {
       >
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
-        <Route path="reservas" element={<MisReservasPage />} />
+        <Route path="reservas" element={<ReservasAdminPage />} />
         <Route path="cobros" element={<CobrosAdminPage />} />
         <Route path="reembolsos" element={<ReembolsosAdminPage />} />
         <Route path="mas" element={<MasAdminPage />} />

@@ -43,6 +43,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = (newToken: string, newUsuario: Usuario) => {
     localStorage.setItem('aurora_token', newToken);
     localStorage.setItem('aurora_usuario', JSON.stringify(newUsuario));
+    localStorage.setItem('aurora_last_activity', String(Date.now()));
     setToken(newToken);
     setUsuario(newUsuario);
   };
@@ -52,6 +53,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUsuario(null);
     localStorage.removeItem('aurora_token');
     localStorage.removeItem('aurora_usuario');
+    localStorage.removeItem('aurora_last_activity');
   };
 
   return (
