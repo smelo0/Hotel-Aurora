@@ -170,7 +170,7 @@ jobs:
           export CHROME_PATH=$(node -e "console.log(require('playwright').chromium.executablePath())")
           echo "Usando Chromium en: $CHROME_PATH"
           npx --yes @lhci/cli autorun --config=lighthouserc.json
-          ls -la .lighthouseci || true
+          ls -la lighthouse-report || true
 
       - name: Subir reporte Playwright y capturas
         if: always()
@@ -187,7 +187,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lighthouse-usability-report
-          path: .lighthouseci/
+          path: lighthouse-report/
           retention-days: 14
 
       - name: Subir logs de servidores si falla
