@@ -132,8 +132,8 @@ jobs:
 
       - name: Levantar servidores temporales (PHP + Vite Preview)
         run: |
-          nohup php -S 127.0.0.1:8000 -t . > /tmp/php-server.log 2>&1 &
-          nohup npm --prefix app run preview -- --host 127.0.0.1 --port 4173 > /tmp/vite-preview.log 2>&1 &
+          nohup php -d display_errors=1 -d log_errors=1 -S 127.0.0.1:8000 -t . > /tmp/php-server.log 2>&1 < /dev/null &
+          nohup npm --prefix app run preview -- --host 127.0.0.1 --port 4173 > /tmp/vite-preview.log 2>&1 < /dev/null &
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8000/interfaz_usu.php >/dev/null && curl -fsS http://127.0.0.1:4173/login >/dev/null; then
               echo "Servidores temporales listos."
@@ -141,8 +141,17 @@ jobs:
             fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8000/interfaz_usu.php >/dev/null
-          curl -fsS http://127.0.0.1:4173/login >/dev/null
+          if ! curl -fsS http://127.0.0.1:8000/interfaz_usu.php >/dev/null; then
+            echo "=== ERROR PHP SERVER ==="
+            curl -i http://127.0.0.1:8000/interfaz_usu.php || true
+            cat /tmp/php-server.log || true
+            exit 1
+          fi
+          if ! curl -fsS http://127.0.0.1:4173/login >/dev/null; then
+            echo "=== ERROR VITE PREVIEW ==="
+            cat /tmp/vite-preview.log || true
+            exit 1
+          fi
 
       - name: Ejecutar E2E Web, App Móvil (PWA) y Accesibilidad (axe-core)
         env:

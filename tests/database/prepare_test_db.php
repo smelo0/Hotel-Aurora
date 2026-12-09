@@ -18,6 +18,7 @@ use App\Database\ExperienceSchemaMigrator;
 use App\Database\ReceptionGuestSchemaMigrator;
 use App\Database\ReservationAdditiveMigrator;
 use App\Reception\ReceptionRoleMigrator;
+use App\Reembolso\ReembolsoRepository;
 use App\Reserva\RoomRateSchemaMigrator;
 use App\RoomService\RoomServiceSchemaMigrator;
 use Dotenv\Dotenv;
@@ -53,7 +54,42 @@ ReceptionRoleMigrator::asegurar($db);
 RoomRateSchemaMigrator::ensure($db);
 RoomRateSchemaMigrator::ensureOffers($db);
 RoomServiceSchemaMigrator::asegurar($db);
+ReembolsoRepository::asegurarEsquema($db);
 (new ExperienceSchemaMigrator($db))->migrate();
+
+// Columnas adicionales de habitacion y tabla password_resets esperadas por el portal web y API
+$columnasHabitacion = [
+    'des_hab' => 'TEXT NULL',
+    'img_hab' => 'VARCHAR(255) NULL',
+    'car_hab' => 'TEXT NULL',
+];
+$stmtCol = $db->prepare(
+    "SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'habitacion' AND COLUMN_NAME = ? LIMIT 1"
+);
+foreach ($columnasHabitacion as $col => $def) {
+    $stmtCol->bind_param('s', $col);
+    $stmtCol->execute();
+    $stmtCol->store_result();
+    $existeCol = $stmtCol->num_rows > 0;
+    if (!$existeCol) {
+        $db->query("ALTER TABLE `habitacion` ADD COLUMN `{$col}` {$def}");
+    }
+}
+$stmtCol->close();
+
+$db->query(
+    "CREATE TABLE IF NOT EXISTS `password_resets` (
+        `id` bigint(20) NOT NULL AUTO_INCREMENT,
+        `email` varchar(255) NOT NULL,
+        `token` varchar(128) NOT NULL,
+        `expires_at` datetime NOT NULL,
+        `created_at` datetime DEFAULT current_timestamp(),
+        PRIMARY KEY (`id`),
+        KEY `email` (`email`),
+        KEY `token` (`token`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+);
 
 // 2. Asegurar usuarios de prueba idempotentes con contraseñas conocidas (>= 12 caracteres)
 $usuariosPrueba = [
