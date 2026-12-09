@@ -1,0 +1,16 @@
+{
+  "name": "hotel-aurora-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Suite de pruebas E2E y usabilidad técnica para Hotel Aurora (Web, App y CLI)",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:e2e:web": "playwright test --project=web-desktop",
+    "test:e2e:app": "playwright test --project=app-mobile",
+    "test:e2e:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2"
+  }
+}
