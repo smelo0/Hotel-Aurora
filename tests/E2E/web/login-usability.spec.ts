@@ -30,12 +30,17 @@ test.describe('Web Hotel Aurora - E2E y Usabilidad', () => {
     await page.getByRole('button', { name: 'Iniciar sesión' }).click();
     await expect(page.locator('.error-msg')).toContainText('Correo o contraseña incorrectos');
 
-    // 2. Inicio de sesión exitoso
+    // 2. Inicio de sesión exitoso (redirige al portal principal interfaz_usu.php)
     await page.locator('#correo_login').fill('cliente.test@hotel.com');
     await page.locator('#password_login').fill('AuroraClient2026!');
     await page.getByRole('button', { name: 'Iniciar sesión' }).click();
 
-    await page.waitForURL(/\/interfaz\/usuario\/index_usua\.php/);
+    await page.waitForURL(/\/interfaz_usu\.php/);
+    await expect(page.locator('#logoutButton')).toBeVisible();
+    await expect(page.getByText(/Hola,\s*Cliente Pruebas/i)).toBeVisible();
+
+    // Verificar también el panel dedicado de historial de reservas con la sesión activa
+    await page.goto('/interfaz/usuario/index_usua.php');
     await expect(page.getByRole('heading', { name: /Bienvenido a tu panel/i })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Tus reservas' })).toBeVisible();
 
