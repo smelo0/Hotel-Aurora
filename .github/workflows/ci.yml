@@ -166,7 +166,11 @@ jobs:
 
       - name: Ejecutar auditoría de usabilidad Lighthouse CI
         continue-on-error: true
-        run: npx @lhci/cli autorun --config=lighthouserc.json
+        run: |
+          export CHROME_PATH=$(node -e "console.log(require('playwright').chromium.executablePath())")
+          echo "Usando Chromium en: $CHROME_PATH"
+          npx --yes @lhci/cli autorun --config=lighthouserc.json
+          ls -la .lighthouseci || true
 
       - name: Subir reporte Playwright y capturas
         if: always()
