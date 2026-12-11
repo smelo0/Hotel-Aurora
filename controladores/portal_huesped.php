@@ -47,12 +47,8 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
              WHERE r.cod_res = ?
                AND r.id_usu_res = ?
                AND LOWER(TRIM(COALESCE(r.est_res, ''))) IN ('pendiente', 'confirmada')
-<<<<<<< HEAD
-               AND r.fec_ent_res >= DATE_ADD(NOW(), INTERVAL 24 HOUR) 
-=======
                AND r.fec_res >= DATE_SUB(NOW(), INTERVAL " . $ventanaCancelacion . " MINUTE)
                AND r.fec_ent_res > NOW()
->>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
                AND NOT EXISTS (
                    SELECT 1 FROM pagos pg
                    WHERE pg.cod_res_pago = r.cod_res AND pg.estado_pago = 'Aprobado'
@@ -95,11 +91,7 @@ if ($httpMethod === 'POST' && ($_POST['accion'] ?? '') === 'cancelar_reserva') {
     }
 
     if (!$cancelada) {
-<<<<<<< HEAD
-        jsonResponse(409, ['status' => 'error', 'mensaje' => 'La reserva solo se puede cancelar hasta 24 horas antes del check-in y si aún no registra cobros.']);
-=======
         jsonResponse(409, ['status' => 'error', 'mensaje' => 'La reserva solo se puede cancelar durante los primeros ' . $ventanaCancelacion . ' minutos, antes del check-in y si aún no registra cobros.']);
->>>>>>> ec30c7dde2a3da272942bf58462db6e250debabf
     }
     jsonResponse(200, ['status' => 'exito', 'mensaje' => 'La reserva fue cancelada correctamente.']);
 }

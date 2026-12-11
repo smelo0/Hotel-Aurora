@@ -1,0 +1,276 @@
+name: Hotel Aurora CI - Pruebas y Usabilidad
+
+on:
+  push:
+    branches: [main, master, dev, testing]
+  pull_request:
+    branches: [main, master, dev, testing]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # =========================================================================
+  # ETAPA 1: Calidad rápida (Lint, Tipos y Pruebas Unitarias)
+  # =========================================================================
+  lint-and-unit:
+    name: Etapa 1 - Lint y Unitarias
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar PHP 8.5 y Composer
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mysqli, pdo_mysql, mbstring, dom, xmlwriter
+          tools: composer:v2
+
+      - name: Instalar dependencias PHP
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Verificar sintaxis PHP (php -l)
+        run: |
+          find src controladores api CLI includes configuracion database tests -name '*.php' -print0 \
+            | xargs -0 -n1 -P4 php -l
+
+      - name: Ejecutar pruebas unitarias PHPUnit (src/ y CLI)
+        run: php vendor/bin/phpunit --testdox
+
+      - name: Configurar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: 'app/package-lock.json'
+
+      - name: Instalar dependencias de la App
+        run: npm --prefix app ci
+
+      - name: Lint de la App (oxlint)
+        run: npm --prefix app run lint
+
+      - name: Chequeo TypeScript y Build de la App
+        run: npm --prefix app run build
+
+      - name: Ejecutar pruebas unitarias Vitest (app/)
+        run: npm --prefix app run test -- --reporter=verbose
+
+  # =========================================================================
+  # ETAPA 2: Entorno Efímero + E2E (Web, App, CLI) + Usabilidad Técnica
+  # =========================================================================
+  e2e-and-usability:
+    name: Etapa 2 - E2E y Usabilidad (Entorno Efímero)
+    runs-on: ubuntu-latest
+    needs: lint-and-unit
+
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: hotel_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mariadb-admin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar PHP 8.5
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mysqli, pdo_mysql, mbstring, dom, xmlwriter
+          tools: composer:v2
+
+      - name: Configurar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: 'package-lock.json'
+
+      - name: Configurar Python 3.12 para pexpect (CLI)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar dependencias PHP y Python (pexpect)
+        run: |
+          composer install --no-interaction --prefer-dist
+          python -m pip install --upgrade pip
+          pip install pexpect
+
+      - name: Instalar dependencias E2E y Chromium (Playwright)
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+
+      - name: Compilar App apuntando al backend efímero
+        env:
+          VITE_API_URL: http://127.0.0.1:8000/api/mobile
+        run: |
+          npm --prefix app ci
+          npm --prefix app run build
+
+      - name: Preparar .env e inicializar BD de pruebas (hotel_test)
+        run: |
+          cp .env.ci.example .env
+          command -v mysql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y default-mysql-client)
+          mysql --protocol=TCP -h 127.0.0.1 -P 3306 -uroot -proot hotel_test < SQL/hotel.sql
+          php tests/database/prepare_test_db.php
+
+      - name: Levantar servidores temporales (PHP + Vite Preview)
+        run: |
+          nohup php -d display_errors=1 -d log_errors=1 -S 127.0.0.1:8000 -t . > /tmp/php-server.log 2>&1 < /dev/null &
+          nohup npm --prefix app run preview -- --host 127.0.0.1 --port 4173 > /tmp/vite-preview.log 2>&1 < /dev/null &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/interfaz_usu.php >/dev/null && curl -fsS http://127.0.0.1:4173/login >/dev/null; then
+              echo "Servidores temporales listos."
+              break
+            fi
+            sleep 1
+          done
+          if ! curl -fsS http://127.0.0.1:8000/interfaz_usu.php >/dev/null; then
+            echo "=== ERROR PHP SERVER ==="
+            curl -i http://127.0.0.1:8000/interfaz_usu.php || true
+            cat /tmp/php-server.log || true
+            exit 1
+          fi
+          if ! curl -fsS http://127.0.0.1:4173/login >/dev/null; then
+            echo "=== ERROR VITE PREVIEW ==="
+            cat /tmp/vite-preview.log || true
+            exit 1
+          fi
+
+      - name: Ejecutar E2E Web, App Móvil (PWA) y Accesibilidad (axe-core)
+        env:
+          WEB_BASE_URL: http://127.0.0.1:8000
+          APP_BASE_URL: http://127.0.0.1:4173
+        run: npx playwright test
+
+      - name: Ejecutar E2E CLI con pexpect
+        env:
+          CLI_NO_AUDIO: '1'
+        run: python tests/CLI/test_cli_e2e.py
+
+      - name: Ejecutar auditoría de usabilidad Lighthouse CI
+        continue-on-error: true
+        run: |
+          export CHROME_PATH=$(node -e "console.log(require('playwright').chromium.executablePath())")
+          echo "Usando Chromium en: $CHROME_PATH"
+          npx --yes @lhci/cli autorun --config=lighthouserc.json
+          ls -la lighthouse-report || true
+
+      - name: Subir reporte Playwright y capturas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-and-screenshots
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+      - name: Subir reporte Lighthouse CI (Usabilidad)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-usability-report
+          path: lighthouse-report/
+          retention-days: 14
+
+      - name: Subir logs de servidores si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ephemeral-server-logs
+          path: |
+            /tmp/php-server.log
+            /tmp/vite-preview.log
+          retention-days: 7
+
+  # =========================================================================
+  # ETAPA 2B: Escenarios específicos de CLI en Windows
+  # =========================================================================
+  cli-windows:
+    name: Etapa 2B - CLI Escenarios Windows
+    runs-on: windows-latest
+    needs: lint-and-unit
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar PHP 8.5 en Windows
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mbstring, dom, xmlwriter
+          tools: composer:v2
+
+      - name: Instalar dependencias PHP
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Validar helpers Windows de CLI
+        run: php tests/CLI/test_cli_windows.php
+
+      - name: Ejecutar PHPUnit testsuite CLI en Windows
+        run: php vendor/bin/phpunit --testsuite CLI --testdox
+
+  # =========================================================================
+  # ETAPA 3: Empaquetado APK para Pruebas de Usabilidad con Usuarios
+  # =========================================================================
+  build-android-apk:
+    name: Etapa 3 - Compilar APK Debug (Usabilidad Humana)
+    runs-on: ubuntu-latest
+    needs: e2e-and-usability
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: 'app/package-lock.json'
+
+      - name: Configurar Java 21 para Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Compilar Web App y sincronizar Capacitor Android
+        run: |
+          npm --prefix app ci
+          npm --prefix app run build
+          npx --prefix app cap sync android
+
+      - name: Compilar APK Debug con Gradle
+        run: |
+          chmod +x app/android/gradlew
+          cd app/android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Subir APK Debug como Artifact para QA/Usabilidad
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-aurora-debug-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

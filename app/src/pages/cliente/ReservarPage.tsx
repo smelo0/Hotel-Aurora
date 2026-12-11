@@ -132,10 +132,11 @@ export const ReservarPage: React.FC = () => {
 
           <div className="grid grid-cols-2 gap-2">
             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex flex-col">
-              <span className="text-[9px] text-[#707978] font-bold uppercase tracking-wider">
+              <label htmlFor="reserva-fec-ent" className="text-[9px] text-[#707978] font-bold uppercase tracking-wider">
                 Entrada (Check-in)
-              </span>
+              </label>
               <input
+                id="reserva-fec-ent"
                 type="date"
                 min={hoyLocalStr}
                 value={fecEnt}
@@ -150,10 +151,11 @@ export const ReservarPage: React.FC = () => {
               />
             </div>
             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex flex-col">
-              <span className="text-[9px] text-[#707978] font-bold uppercase tracking-wider">
+              <label htmlFor="reserva-fec-sal" className="text-[9px] text-[#707978] font-bold uppercase tracking-wider">
                 Salida (Check-out)
-              </span>
+              </label>
               <input
+                id="reserva-fec-sal"
                 type="date"
                 min={addDaysToISO(fecEnt, 1)}
                 value={fecSal}
@@ -183,10 +185,11 @@ export const ReservarPage: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             {/* Adultos */}
             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex flex-col">
-              <span className="text-[9px] text-[#707978] font-bold uppercase tracking-wider flex items-center gap-1">
+              <label htmlFor="reserva-adultos" className="text-[9px] text-[#707978] font-bold uppercase tracking-wider flex items-center gap-1">
                 <Users className="w-3 h-3 text-[#2C5E5E]" /> Adultos
-              </span>
+              </label>
               <select
+                id="reserva-adultos"
                 value={adultos}
                 onChange={(e) => handleCambioAdultos(Number(e.target.value))}
                 className="bg-transparent text-xs font-semibold text-[#001D33] outline-none mt-1 cursor-pointer"
@@ -201,10 +204,11 @@ export const ReservarPage: React.FC = () => {
 
             {/* Niños */}
             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex flex-col">
-              <span className="text-[9px] text-[#707978] font-bold uppercase tracking-wider flex items-center gap-1">
+              <label htmlFor="reserva-ninos" className="text-[9px] text-[#707978] font-bold uppercase tracking-wider flex items-center gap-1">
                 <Baby className="w-3 h-3 text-[#2C5E5E]" /> Niños (0-17)
-              </span>
+              </label>
               <select
+                id="reserva-ninos"
                 value={ninos}
                 onChange={(e) => handleCambioNinos(Number(e.target.value))}
                 className="bg-transparent text-xs font-semibold text-[#001D33] outline-none mt-1 cursor-pointer"

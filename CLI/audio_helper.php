@@ -39,8 +39,22 @@ if (!function_exists('runPowerShell')) {
     }
 }
 
+if (!function_exists('isAudioDisabled')) {
+    /** Permite deshabilitar el audio de fondo en entornos headless/CI (CLI_NO_AUDIO=1). */
+    function isAudioDisabled(): bool {
+        $val = getenv('CLI_NO_AUDIO');
+        if ($val === false && isset($_ENV['CLI_NO_AUDIO'])) {
+            $val = (string) $_ENV['CLI_NO_AUDIO'];
+        }
+        return in_array(strtolower(trim((string) $val)), ['1', 'true', 'yes', 'on'], true);
+    }
+}
+
 if (!function_exists('isAudioPlaying')) {
     function isAudioPlaying(): bool {
+        if (isAudioDisabled()) {
+            return false;
+        }
         if (PHP_OS_FAMILY === 'Windows') {
             $script = 'if (Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" '
                     . '| Where-Object { $_.CommandLine -like \'*' . AUDIO_MARKER . '*\' }) '
@@ -54,6 +68,10 @@ if (!function_exists('isAudioPlaying')) {
 
 if (!function_exists('startBackgroundAudio')) {
     function startBackgroundAudio(?string $file = null, bool $debug = false): bool {
+        if (isAudioDisabled()) {
+            if ($debug) echo "[audio] Deshabilitado por CLI_NO_AUDIO.\n";
+            return false;
+        }
         $file = $file ?? getDefaultAudioFile();
 
         if (!file_exists($file)) {
@@ -119,6 +137,9 @@ PS;      file_put_contents($psFile, $ps);
 
 if (!function_exists('stopBackgroundAudio')) {
     function stopBackgroundAudio(): void {
+        if (isAudioDisabled()) {
+            return;
+        }
         if (PHP_OS_FAMILY === 'Windows') {
             $script = 'Get-CimInstance Win32_Process -Filter "Name=\'powershell.exe\'" '
                     . '| Where-Object { $_.CommandLine -like \'*' . AUDIO_MARKER . '*\' } '
